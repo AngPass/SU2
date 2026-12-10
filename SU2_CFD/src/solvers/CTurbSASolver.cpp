@@ -516,7 +516,7 @@ void CTurbSASolver::Source_Residual(CGeometry *geometry, CSolver **solver_contai
               (current nu_tilde without dual time stepping, where Solution_time_n is not maintained). ---*/
         if (config->GetSBSParam().useMeanTurb) {
           numerics->SetAvgEddyViscosity(nodes->GetMeanEddyViscosity(iPoint), 0.0);
-          numerics->SetNuTildeTimeN(dualTime ? nodes->GetSolution_time_n(iPoint, 0) : nodes->GetSolution(iPoint, 0));
+          numerics->SetTurbVarTimeN(dualTime ? nodes->GetSolution_time_n(iPoint, 0) : nodes->GetSolution(iPoint, 0));
         }
 
         /*--- Mean strain rate, for the time scale of the Langevin equations (SBS_TKE_STRAIN). ---*/

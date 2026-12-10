@@ -220,7 +220,7 @@ class CSourceBase_TurbSA : public CNumerics {
       /*--- Mean nu_t: the sink does not depend on nu_tilde, written as sink*(nu_tilde/nu_tilde^n)
             (Patankar, lagged to the previous time step) in both residual and Jacobian, so that it
             vanishes for nu_tilde -> 0 like the SA destruction. ---*/
-      const su2double nueN = max(nuTildeTimeN_i, 1e-12);
+      const su2double nueN = max(turbVarTimeN_i, 1e-12);
       prod -= stochProdNut * max(ScalarVar_i[0], 0.0) / nueN;
       Jacobian_i[0][0] -= stochProdNut / nueN;
     } else {
@@ -279,7 +279,7 @@ class CSourceBase_TurbSA : public CNumerics {
       if (config->GetSBSParam().StochasticBackscatter) {
         AD::SetPreaccIn(maxDelta_i);
         AD::SetPreaccIn(wallDist_i);
-        if (config->GetSBSParam().useMeanTurb) AD::SetPreaccIn(avg_eddy_visc_i, nuTildeTimeN_i);
+        if (config->GetSBSParam().useMeanTurb) AD::SetPreaccIn(avg_eddy_visc_i, turbVarTimeN_i);
         if (config->GetSBSParam().tkeStrain) AD::SetPreaccIn(meanStrainRate_i, 6);
         if (config->GetSBSParam().SBS_TauConvMax > 0.0) AD::SetPreaccIn(V_i + idx.Velocity(), nDim);
       }
@@ -902,7 +902,7 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
    * \brief Include stochastic source term in the equation for the turbulent kinetic energy (Stochastic Backscatter Model).
    */
   inline void AddStochSource(const CConfig* config, su2double& prodK, su2double& prodOm, su2double prodFac,
-                             su2double& jacK_k, su2double& jacOm_k) {
+                             su2double& jacK_k, su2double& jacOm_om) {
 
     /*--- Intensity weighted by the LES sensor and, with SBS_DAMP_SOURCE, by the modeled fraction. ---*/
     const su2double modeledFraction = config->GetSBSParam().dampStochTerm ? modeledFraction_i : 1.0;
@@ -916,24 +916,31 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
     else
       stochProd = - Cmag * Density_i * tke * (Vorticity_i[0]*stochSource[0] + Vorticity_i[1]*stochSource[1] + Vorticity_i[2]*stochSource[2]);
 
+    /*--- Mean TKE: the sink does not depend on k, lagged as sink * k/k^n (Patankar, as in SA) so it vanishes for k -> 0. ---*/
+    su2double lagFactor = 1.0;
+    if (config->GetSBSParam().useMeanTurb && stochProd > 0.0) {
+      lagFactor = max(ScalarVar_i[0], 0.0) / max(turbVarTimeN_i, 1e-10);
+      stochProd *= lagFactor;
+    }
+
     prodK  -= stochProd;
     prodOm -= stochProd * prodFac;
 
     /*--- Jacobians w.r.t. conserved variables (rho*xi, rho*k). ---*/
     if (isLangevin) {
       for (unsigned short iDim = 0; iDim < 3; iDim++) {
-        const su2double dProdK_dStochVar = Cmag * tke * Vorticity_i[iDim];
+        const su2double dProdK_dStochVar = Cmag * tke * lagFactor * Vorticity_i[iDim];
         Jacobian_i[0][2+iDim] = dProdK_dStochVar * Volume;
         Jacobian_i[1][2+iDim] = dProdK_dStochVar * prodFac * Volume;
       }
     }
 
-    /*--- d(prodK)/d(rho k), d(prodOm)/d(rho k) only for a sink; with the mean TKE, Patankar (sink * k/k). ---*/
+    /*--- Diagonal terms only for a sink: d(prodK)/d(rho k) (exact, also lagged), d(prodOm)/d(rho omega) (Patankar). ---*/
     jacK_k = 0.0;
-    jacOm_k = 0.0;
+    jacOm_om = 0.0;
     if (stochProd > 0.0) {
       jacK_k = -stochProd / (Density_i * max(ScalarVar_i[0], 1e-10)) * Volume;
-      jacOm_k = jacK_k * prodFac;
+      jacOm_om = -stochProd * prodFac / (Density_i * max(ScalarVar_i[1], 1e-10)) * Volume;
     }
   }
 
@@ -1023,7 +1030,7 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
       if (sbs.filterStresses) AD::SetPreaccIn(meanStrainRate_i, 6);
       if (sbs.StochasticBackscatter) {
         AD::SetPreaccIn(maxDelta_i);
-        if (sbs.useMeanTurb) AD::SetPreaccIn(avg_turb_ke_i);
+        if (sbs.useMeanTurb) AD::SetPreaccIn(avg_turb_ke_i, turbVarTimeN_i);
         if (sbs.dampTimeFiltering || sbs.dampStochTerm) AD::SetPreaccIn(modeledFraction_i);
       }
     }
@@ -1175,9 +1182,9 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
         dk = min(max(eff_intermittency, 0.1), 1.0) * dk;
       }
 
-      su2double jacStochK_k = 0.0, jacStochOm_k = 0.0;
+      su2double jacStochK_k = 0.0, jacStochOm_om = 0.0;
       if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceTurb)
-        AddStochSource(config, pk, pw, (pk > EPS) ? pw/pk : 0.0, jacStochK_k, jacStochOm_k);
+        AddStochSource(config, pk, pw, (pk > EPS) ? pw/pk : 0.0, jacStochK_k, jacStochOm_om);
 
       /*--- Add the production terms to the residuals. ---*/
 
@@ -1202,9 +1209,9 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
       Jacobian_i[1][0] = 0.0;
       Jacobian_i[1][1] = -2.0 * beta_blended * ScalarVar_i[1] * Volume * (1.0 - 0.09/beta_blended * zetaFMt);
 
-      /*--- Stochastic Backscatter Model contribution to the k-column (see AddStochSource). ---*/
+      /*--- Stochastic Backscatter Model sink, diagonal terms (see AddStochSource). ---*/
       Jacobian_i[0][0] += jacStochK_k;
-      Jacobian_i[1][0] += jacStochOm_k;
+      Jacobian_i[1][1] += jacStochOm_om;
 
       /*--- Contribution due to 2D axisymmetric formulation, after the implicit part since it
        * adds to the Jacobian (which the assignments above would otherwise overwrite). ---*/

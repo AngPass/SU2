@@ -2341,6 +2341,8 @@ void CEulerSolver::BackscatterEnergySource(const CGeometry *geometry, CSolver **
   const auto* turbNodes = solver_container[TURB_SOL]->GetNodes();
   const bool sst = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES());
   const unsigned short startVar = sst ? 2 : 1;  // first Langevin variable
+  const bool dualTime = (config->GetTime_Marching() == TIME_MARCHING::DT_STEPPING_1ST ||
+                         config->GetTime_Marching() == TIME_MARCHING::DT_STEPPING_2ND);
 
   AD::StartNoSharedReading();
 
@@ -2386,7 +2388,14 @@ void CEulerSolver::BackscatterEnergySource(const CGeometry *geometry, CSolver **
 
     /*--- S_E = -kGain, and LinSysRes -= S_E * Volume. ---*/
 
-    const su2double kGain = Cmag * density * tke * xiDotVor;
+    su2double kGain = Cmag * density * tke * xiDotVor;
+
+    /*--- Mean k / nu_t: same Patankar lag as the sink of the turbulence equation (k or nu_tilde over time level n). ---*/
+
+    if (sbs.useMeanTurb && kGain < 0.0) {
+      const su2double varN = dualTime ? turbNodes->GetSolution_time_n(iPoint, 0) : turbNodes->GetSolution(iPoint, 0);
+      kGain *= max(turbNodes->GetSolution(iPoint, 0), 0.0) / max(varN, sst ? 1e-10 : 1e-12);
+    }
     LinSysRes(iPoint, nDim+1) += kGain * geometry->nodes->GetVolume(iPoint);
   }
   END_SU2_OMP_FOR

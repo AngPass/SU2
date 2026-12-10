@@ -4411,6 +4411,10 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (SBSParam.SBS_Cmag < 0.0)
       SU2_MPI::Error("Backscatter intensity coefficient (SBS_INTENSITY_COEFF) must be non-negative.", CURRENT_FUNCTION);
 
+    if (!SBSParam.stochSourceTurb && !les_fvm && rank == MASTER_NODE)
+      cout << "WARNING: SBS_SOURCE_TURB= NO, the backscattered energy is not removed from the turbulence model "
+              "(it is taken from the internal energy in compressible flows, created in incompressible ones)." << endl;
+
     if (SBSParam.SBS_Ctau <= 0.0)
       SU2_MPI::Error("Backscatter timescale coefficient (SBS_TIMESCALE_COEFF) must be positive.", CURRENT_FUNCTION);
 
