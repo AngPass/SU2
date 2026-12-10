@@ -272,6 +272,7 @@ void CTurbSASolver::Preprocessing(CGeometry *geometry, CSolver **solver_containe
       SetLangevinSourceTerms(config, geometry);
       const unsigned short maxIter = config->GetSBSParam().SBS_maxIterSmooth;
       if (maxIter > 0) SmoothLangevinSourceTerms(config, geometry);
+      if (config->GetSBSParam().stochSourceType == WHITE_NOISE) ScaleWhiteNoise(geometry, solver_container, config);
 
       /*--- The final (smoothed and rescaled) source is computed on domain points only, but with
             WHITE_NOISE it is read at halo points too, by the flow viscous residual. ---*/
@@ -1404,39 +1405,40 @@ void CTurbSASolver::SetLangevinSourceTerms(CConfig *config, CGeometry* geometry)
   }
 }
 
+su2double CTurbSASolver::GetStochTimeScale(const CGeometry* geometry, CSolver** solver, const CConfig* config,
+                                           unsigned long iPoint) const {
+  const auto* flowNodes = su2staticcast_p<const CFlowVariable*>(solver[FLOW_SOL]->GetNodes());
+  const auto& sbs = config->GetSBSParam();
+  const su2double timeStep = config->GetDelta_UnstTimeND();
+  const su2double maxDelta = nodes->GetDES_FilterWidth(iPoint);
+  const su2double wallDist = geometry->nodes->GetWall_Distance(iPoint);
+  su2double nuT = sbs.useMeanTurb ? nodes->GetMeanEddyViscosity(iPoint)
+                                  : nodes->GetmuT(iPoint) / flowNodes->GetDensity(iPoint);
+  nuT = max(nuT, 1e-10);
+  su2double timeLES = sbs.SBS_Ctau * maxDelta*maxDelta / nuT;
+  if (sbs.tkeStrain) {
+    su2double meanStrain[6];
+    for (unsigned short iVar = 0; iVar < 6; iVar++) meanStrain[iVar] = flowNodes->GetMeanStrainRate(iPoint, iVar);
+    timeLES = min(timeLES, sbs.SBS_Ctau * maxDelta / sqrt(max(nuT * CNumerics::MeanStrainMag(meanStrain), 1e-10)));
+  }
+  if (sbs.SBS_TauConvMax > 0.0) {
+    su2double vel2 = 0.0;
+    for (unsigned short iDim = 0; iDim < nDim; iDim++) vel2 += pow(flowNodes->GetVelocity(iPoint, iDim), 2);
+    timeLES = min(timeLES, sbs.SBS_TauConvMax * maxDelta / max(sqrt(vel2), 1e-10));
+  }
+  const su2double timeRANS = min(wallDist*wallDist / nuT, 10.0*timeStep);
+  const su2double lesMode = nodes->GetLES_Mode(iPoint);
+  return timeRANS * (1.0-lesMode) + timeLES * lesMode;
+}
+
 void CTurbSASolver::ComputeOU_Process(CSolver **solver, CConfig *config, CGeometry *geometry) {
   SU2_ZONE_SCOPED
 
-  auto* flowNodes = su2staticcast_p<CFlowVariable*>(solver[FLOW_SOL]->GetNodes());
   su2double timeStep = config->GetDelta_UnstTimeND();
-
-  /*--- Same time scale as the Langevin equations (ResidualStochEquations). ---*/
-  const bool useMeanTurb = config->GetSBSParam().useMeanTurb;
-  const bool tkeStrain = config->GetSBSParam().tkeStrain;
 
   SU2_OMP_FOR_STAT(omp_chunk_size)
   for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++) {
-    su2double maxDelta = nodes->GetDES_FilterWidth(iPoint);
-    su2double wallDist = geometry->nodes->GetWall_Distance(iPoint);
-    su2double nuT = useMeanTurb ? nodes->GetMeanEddyViscosity(iPoint)
-                                : nodes->GetmuT(iPoint) / flowNodes->GetDensity(iPoint);
-    nuT = max(nuT, 1e-10);
-    su2double timeLES = config->GetSBSParam().SBS_Ctau * maxDelta*maxDelta / nuT;
-    if (tkeStrain) {
-      su2double meanStrain[6];
-      for (unsigned short iVar = 0; iVar < 6; iVar++) meanStrain[iVar] = flowNodes->GetMeanStrainRate(iPoint, iVar);
-      timeLES = min(timeLES, config->GetSBSParam().SBS_Ctau * maxDelta /
-                             sqrt(max(nuT * CNumerics::MeanStrainMag(meanStrain), 1e-10)));
-    }
-    if (config->GetSBSParam().SBS_TauConvMax > 0.0) {
-      su2double vel2 = 0.0;
-      for (unsigned short iDim = 0; iDim < nDim; iDim++) vel2 += pow(flowNodes->GetVelocity(iPoint, iDim), 2);
-      timeLES = min(timeLES, config->GetSBSParam().SBS_TauConvMax * maxDelta / max(sqrt(vel2), 1e-10));
-    }
-    su2double timeRANS = min(wallDist*wallDist / nuT, 10.0*timeStep);
-    su2double lesMode = nodes->GetLES_Mode(iPoint);
-    su2double turbTime = timeRANS * (1.0-lesMode) + timeLES * lesMode;
-    su2double timeRatio = timeStep/turbTime;
+    su2double timeRatio = timeStep / GetStochTimeScale(geometry, solver, config, iPoint);
     su2double term1 = exp(-timeRatio);
     su2double term2 = (timeRatio < 1e-6) ? sqrt(2.0*timeRatio) : sqrt(1.0-exp(-2.0*timeRatio));
     for (unsigned short iDim = 0; iDim < nDim; iDim++) {

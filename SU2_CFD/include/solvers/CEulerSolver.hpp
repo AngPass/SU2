@@ -455,6 +455,14 @@ public:
                        unsigned short iMesh) override;
 
   /*!
+   * \brief Stochastic backscatter (hybrid RANS/LES): returns to E the energy removed from the modeled k.
+   * \param[in] geometry - Geometrical definition of the problem.
+   * \param[in] solver_container - Container vector with all the solutions.
+   * \param[in] config - Definition of the particular problem.
+   */
+  void BackscatterEnergySource(const CGeometry *geometry, CSolver **solver_container, const CConfig *config);
+
+  /*!
    * \brief Source term integration.
    * \param[in] geometry - Geometrical definition of the problem.
    * \param[in] solver_container - Container vector with all the solutions.

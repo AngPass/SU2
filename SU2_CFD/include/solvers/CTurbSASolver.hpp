@@ -75,6 +75,12 @@ private:
   void ComputeOU_Process(CSolver** solver, CConfig* config, CGeometry* geometry);
 
   /*!
+   * \brief Correlation time of the stochastic forcing, the same as in the Langevin equations (ResidualStochEquations).
+   */
+  su2double GetStochTimeScale(const CGeometry* geometry, CSolver** solver, const CConfig* config,
+                              unsigned long iPoint) const override;
+
+  /*!
    * \brief Apply Laplacian smoothing to the source terms in Langevin equations (Stochastic Backscatter Model).
    * \param[in] config - Definition of the particular problem.
    * \param[in] geometry - Geometrical definition.

@@ -79,6 +79,12 @@ private:
   void ComputeOU_Process(CSolver** solver, CConfig* config, CGeometry* geometry);
 
   /*!
+   * \brief Correlation time of the stochastic forcing: C_tau Delta / sqrt(k) (LES), 1/(beta* omega) (RANS).
+   */
+  su2double GetStochTimeScale(const CGeometry* geometry, CSolver** solver, const CConfig* config,
+                              unsigned long iPoint) const override;
+
+  /*!
    * \brief Compute nu tilde from the wall functions.
    * \param[in] geometry - Geometrical definition of the problem.
    * \param[in] solver_container - Container vector with all the solutions.

@@ -57,6 +57,17 @@ protected:
    */
   void CheckSBSSetup(const CConfig *config) const;
 
+  /*!
+   * \brief Correlation time of the stochastic forcing (OU process, Langevin equations), blended with the LES sensor.
+   */
+  virtual su2double GetStochTimeScale(const CGeometry *geometry, CSolver **solver, const CConfig *config,
+                                      unsigned long iPoint) const { return 0.0; }
+
+  /*!
+   * \brief WHITE_NOISE: noise times sqrt(2T/dt), the low-frequency intensity of a unit-variance OU process.
+   */
+  void ScaleWhiteNoise(CGeometry *geometry, CSolver **solver, const CConfig *config);
+
 public:
   /*!
    * \brief Destructor of the class.

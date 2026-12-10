@@ -326,6 +326,7 @@ void CTurbSSTSolver::Preprocessing(CGeometry *geometry, CSolver **solver_contain
       SetLangevinSourceTerms(config, geometry);
       const unsigned short maxIter = config->GetSBSParam().SBS_maxIterSmooth;
       if (maxIter > 0) SmoothLangevinSourceTerms(config, geometry);
+      if (config->GetSBSParam().stochSourceType == WHITE_NOISE) ScaleWhiteNoise(geometry, solver_container, config);
 
       /*--- The final (smoothed and rescaled) source is computed on domain points only, but with
             WHITE_NOISE it is read at halo points too, by the flow viscous residual. ---*/
@@ -1100,21 +1101,24 @@ void CTurbSSTSolver::SetLangevinSourceTerms(CConfig *config, CGeometry* geometry
   }
 }
 
+su2double CTurbSSTSolver::GetStochTimeScale(const CGeometry*, CSolver**, const CConfig* config,
+                                            unsigned long iPoint) const {
+  const su2double timeStep = config->GetDelta_UnstTimeND();
+  const su2double tke = config->GetSBSParam().useMeanTurb ? nodes->GetMeanTurbKinEnergy(iPoint) : nodes->GetSolution(iPoint, 0);
+  const su2double timeLES = config->GetSBSParam().SBS_Ctau * nodes->GetDES_FilterWidth(iPoint) / sqrt(max(tke, 1e-10));
+  const su2double timeRANS = 1.0 / (constants[6] * max(nodes->GetSolution(iPoint, 1), 1e-10));
+  const su2double lesMode = nodes->GetLES_Mode(iPoint);
+  return min(timeRANS, 10.0*timeStep) * (1.0-lesMode) + timeLES * lesMode;
+}
+
 void CTurbSSTSolver::ComputeOU_Process(CSolver **solver, CConfig *config, CGeometry *geometry) {
   SU2_ZONE_SCOPED
 
   su2double timeStep = config->GetDelta_UnstTimeND();
-  const su2double beta = constants[6];
 
   SU2_OMP_FOR_STAT(omp_chunk_size)
   for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++) {
-    su2double maxDelta = nodes->GetDES_FilterWidth(iPoint);
-    su2double tke = (config->GetSBSParam().useMeanTurb) ? nodes->GetMeanTurbKinEnergy(iPoint) : nodes->GetSolution(iPoint, 0);
-    su2double timeLES = config->GetSBSParam().SBS_Ctau * maxDelta / sqrt(max(tke, 1e-10));
-    su2double timeRANS = 1.0 / (beta*max(nodes->GetSolution(iPoint, 1), 1e-10));
-    su2double lesMode = nodes->GetLES_Mode(iPoint);
-    su2double timeBlended = min(timeRANS, 10.0*timeStep) * (1.0-lesMode) + timeLES * lesMode;
-    su2double timeRatio = timeStep/timeBlended;
+    su2double timeRatio = timeStep / GetStochTimeScale(geometry, solver, config, iPoint);
     su2double term1 = exp(-timeRatio);
     su2double term2 = (timeRatio < 1e-6) ? sqrt(2.0*timeRatio) : sqrt(1.0-exp(-2.0*timeRatio));
     for (unsigned short iDim = 0; iDim < nDim; iDim++) {

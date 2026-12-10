@@ -277,6 +277,38 @@ void CTurbSolver::SBSPeriodicComm(CGeometry *geometry, const CConfig *config, un
   }
 }
 
+void CTurbSolver::ScaleWhiteNoise(CGeometry *geometry, CSolver **solver, const CConfig *config) {
+  SU2_ZONE_SCOPED
+
+  const su2double timeStep = config->GetDelta_UnstTimeND();
+
+  SU2_OMP_FOR_STAT(omp_chunk_size)
+  for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++) {
+    const su2double scale = sqrt(2.0 * GetStochTimeScale(geometry, solver, config, iPoint) / timeStep);
+    for (unsigned short iDim = 0; iDim < nDim; iDim++)
+      nodes->SetLangevinSourceTerms(iPoint, iDim, scale * nodes->GetLangevinSourceTerms(iPoint, iDim));
+  }
+  END_SU2_OMP_FOR
+
+  /*--- Keep both copies of a periodic point identical. ---*/
+
+  if (config->GetnMarker_Periodic() > 0) {
+    SU2_OMP_FOR_STAT(omp_chunk_size)
+    for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++)
+      for (unsigned short iDim = 0; iDim < nDim; iDim++)
+        nodes->SetSBSPeriodicBuf(iPoint, iDim, nodes->GetLangevinSourceTerms(iPoint, iDim));
+    END_SU2_OMP_FOR
+
+    SBSPeriodicComm(geometry, config, PERIODIC_SBS_COPY);
+
+    SU2_OMP_FOR_STAT(omp_chunk_size)
+    for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++)
+      for (unsigned short iDim = 0; iDim < nDim; iDim++)
+        nodes->SetLangevinSourceTerms(iPoint, iDim, nodes->GetSBSPeriodicBuf(iPoint, iDim));
+    END_SU2_OMP_FOR
+  }
+}
+
 void CTurbSolver::CheckSBSSetup(const CConfig *config) const {
   if (!config->GetSBSParam().StochasticBackscatter) return;
   if (nDim < 3)

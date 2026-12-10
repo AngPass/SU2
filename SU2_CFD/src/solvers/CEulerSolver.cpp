@@ -2318,11 +2318,80 @@ void CEulerSolver::Source_Residual(CGeometry *geometry, CSolver **solver_contain
 
   AD::EndNoSharedReading();
 
+  /*--- Stochastic backscatter (hybrid RANS/LES): energy taken from the modeled k returned to E. ---*/
+
+  const auto& sbs = config->GetSBSParam();
+  if (sbs.StochasticBackscatter && sbs.stochSourceTurb && config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES &&
+      iMesh == MESH_0 && solver_container[TURB_SOL] != nullptr) {
+    BackscatterEnergySource(geometry, solver_container, config);
+  }
+
   /*--- Custom user defined source term (from the python wrapper) ---*/
   if (config->GetPyCustomSource() ) {
     CustomSourceResidual(geometry, solver_container, numerics_container, config, iMesh);
   }
 
+}
+
+void CEulerSolver::BackscatterEnergySource(const CGeometry *geometry, CSolver **solver_container,
+                                           const CConfig *config) {
+  SU2_ZONE_SCOPED
+
+  const auto& sbs = config->GetSBSParam();
+  const auto* turbNodes = solver_container[TURB_SOL]->GetNodes();
+  const bool sst = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES());
+  const unsigned short startVar = sst ? 2 : 1;  // first Langevin variable
+
+  AD::StartNoSharedReading();
+
+  SU2_OMP_FOR_STAT(omp_chunk_size)
+  for (auto iPoint = 0ul; iPoint < nPointDomain; iPoint++) {
+
+    /*--- Same nodes as the turbulence source (SST: wall distance, SA: DES length scale). ---*/
+
+    const su2double dist = sst ? geometry->nodes->GetWall_Distance(iPoint) : turbNodes->GetDES_LengthScale(iPoint);
+    if (dist <= 1e-10) continue;
+
+    su2double xi[3] = {0.0, 0.0, 0.0};
+    for (unsigned short iDim = 0; iDim < 3; iDim++) {
+      switch (sbs.stochSourceType) {
+        case LANGEVIN: xi[iDim] = turbNodes->GetSolution(iPoint, startVar+iDim); break;
+        case ORNSTEIN_UHLENBECK: xi[iDim] = turbNodes->GetOU_Process(iPoint, iDim); break;
+        default: xi[iDim] = turbNodes->GetLangevinSourceTerms(iPoint, iDim); break;
+      }
+    }
+
+    /*--- Modeled k as in CAvgGrad_Base::SetStochSourceMom (SA: the k that AddStochSource maps to nu_t). ---*/
+
+    const su2double density = nodes->GetDensity(iPoint);
+    su2double tke = 0.0;
+    if (sst) {
+      tke = sbs.useMeanTurb ? turbNodes->GetMeanTurbKinEnergy(iPoint) : turbNodes->GetSolution(iPoint, 0);
+    } else {
+      const su2double nuT = sbs.useMeanTurb ? turbNodes->GetMeanEddyViscosity(iPoint)
+                                            : nodes->GetEddyViscosity(iPoint) / density;
+      if (sbs.tkeStrain) {
+        su2double meanStrain[6];
+        for (unsigned short iVar = 0; iVar < 6; iVar++) meanStrain[iVar] = nodes->GetMeanStrainRate(iPoint, iVar);
+        tke = nuT * CNumerics::MeanStrainMag(meanStrain);
+      } else {
+        tke = pow(nuT / max(config->GetConst_DES() * turbNodes->GetDES_FilterWidth(iPoint), EPS), 2);
+      }
+    }
+
+    const su2double modeledFraction = sbs.dampStochTerm ? turbNodes->GetModeledFraction(iPoint) : 1.0;
+    const su2double Cmag = sbs.SBS_Cmag * modeledFraction * turbNodes->GetLES_Mode(iPoint);
+    const auto* vorticity = nodes->GetVorticity(iPoint);
+    const su2double xiDotVor = vorticity[0]*xi[0] + vorticity[1]*xi[1] + vorticity[2]*xi[2];
+
+    /*--- S_E = -kGain, and LinSysRes -= S_E * Volume. ---*/
+
+    const su2double kGain = Cmag * density * tke * xiDotVor;
+    LinSysRes(iPoint, nDim+1) += kGain * geometry->nodes->GetVolume(iPoint);
+  }
+  END_SU2_OMP_FOR
+
+  AD::EndNoSharedReading();
 }
 
 void CEulerSolver::Source_Template(CGeometry *geometry, CSolver **solver_container, CNumerics *numerics,
