@@ -226,8 +226,8 @@ class CSourceBase_TurbSA : public CNumerics {
     } else {
       prod -= stochProdNut;
 
-      /*--- d(stochProdNut)/d(nu_tilde), zero with mean nu_t. ---*/
-      Jacobian_i[0][0] += 0.5 * Cmag * stochDotVor * d_nutFac;
+      /*--- d(stochProdNut)/d(nu_tilde) only for a sink (diagonal dominance). ---*/
+      Jacobian_i[0][0] += min(0.5 * Cmag * stochDotVor * d_nutFac, 0.0);
     }
 
     /*--- d(stochProdNut)/d(stochVar). ---*/
@@ -928,14 +928,11 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
       }
     }
 
-    /*--- d(prodK)/dk and d(prodOm)/dk, returned to the caller (zero with the mean TKE). ---*/
+    /*--- d(prodK)/d(rho k), d(prodOm)/d(rho k) only for a sink; with the mean TKE, Patankar (sink * k/k). ---*/
     jacK_k = 0.0;
     jacOm_k = 0.0;
-    if (!config->GetSBSParam().useMeanTurb) {
-      const su2double stochDotVor = isLangevin
-          ? Vorticity_i[0]*ScalarVar_i[2] + Vorticity_i[1]*ScalarVar_i[3] + Vorticity_i[2]*ScalarVar_i[4]
-          : Vorticity_i[0]*stochSource[0] + Vorticity_i[1]*stochSource[1] + Vorticity_i[2]*stochSource[2];
-      jacK_k = Cmag * stochDotVor * Volume;
+    if (stochProd > 0.0) {
+      jacK_k = -stochProd / (Density_i * max(ScalarVar_i[0], 1e-10)) * Volume;
       jacOm_k = jacK_k * prodFac;
     }
   }
