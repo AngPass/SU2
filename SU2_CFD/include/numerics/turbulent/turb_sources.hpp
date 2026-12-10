@@ -1182,9 +1182,12 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
         dk = min(max(eff_intermittency, 0.1), 1.0) * dk;
       }
 
+      /*--- omega/k production ratio alpha rho/mu_t (= pw/pk without limiter, filtering, LM, sustaining terms). ---*/
       su2double jacStochK_k = 0.0, jacStochOm_om = 0.0;
-      if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceTurb)
-        AddStochSource(config, pk, pw, (pk > EPS) ? pw/pk : 0.0, jacStochK_k, jacStochOm_om);
+      if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceTurb) {
+        const su2double prodFac = (Eddy_Viscosity_i > EPS) ? alfa_blended * Density_i / Eddy_Viscosity_i : 0.0;
+        AddStochSource(config, pk, pw, prodFac, jacStochK_k, jacStochOm_om);
+      }
 
       /*--- Add the production terms to the residuals. ---*/
 

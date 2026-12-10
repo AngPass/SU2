@@ -4415,6 +4415,11 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
       cout << "WARNING: SBS_SOURCE_TURB= NO, the backscattered energy is not removed from the turbulence model "
               "(it is taken from the internal energy in compressible flows, created in incompressible ones)." << endl;
 
+    if (Restart && !Restart_Average && rank == MASTER_NODE &&
+        (SBSParam.useMeanTurb || SBSParam.dampTimeFiltering || SBSParam.dampStochTerm || GetSBS_MeanStrainNeeded()))
+      cout << "WARNING: restart without RESTART_AVERAGE= YES, the time averages used by stochastic backscatter "
+              "(mean k / nu_t, modeled fraction, mean strain) restart from the instantaneous field." << endl;
+
     if (SBSParam.SBS_Ctau <= 0.0)
       SU2_MPI::Error("Backscatter timescale coefficient (SBS_TIMESCALE_COEFF) must be positive.", CURRENT_FUNCTION);
 
