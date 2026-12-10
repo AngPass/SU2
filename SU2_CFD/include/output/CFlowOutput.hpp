@@ -432,80 +432,43 @@ protected:
   }
 
   /*!
+   * \brief Stochastic vector potential a = C_B rho k xi at a point, weighted by the LES sensor.
+   */
+  inline void GetStochPotential(unsigned long iPoint, const CConfig *config, const CVariable *node_flow,
+                                const CVariable *node_turb, su2double *a) const {
+    const auto& sbs = config->GetSBSParam();
+    const unsigned short startVar = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) ? 2 : 1;
+    const su2double factor = GetStochTkeEstimate(iPoint, config, node_flow, node_turb) * sbs.SBS_Cmag *
+                             GetStochForcingScaling(iPoint, config, node_turb) * node_flow->GetDensity(iPoint);
+    a[0] = a[1] = a[2] = 0.0;
+    for (unsigned short iDim = 0; iDim < nDim; iDim++) {
+      if (sbs.stochSourceType == LANGEVIN) a[iDim] = node_turb->GetSolution(iPoint, iDim+startVar);
+      else if (sbs.stochSourceType == ORNSTEIN_UHLENBECK) a[iDim] = node_turb->GetOU_Process(iPoint, iDim);
+      else a[iDim] = node_turb->GetLangevinSourceTerms(iPoint, iDim);
+      a[iDim] *= factor;
+    }
+  }
+
+  /*!
+   * \brief Green-Gauss curl of the stochastic vector potential (times the volume), completed at periodic points.
+   * \note Stored in the work buffer of the turbulence nodes, read by GetPowerStochForcing.
+   */
+  void PrepareVolumeData(CConfig *config, CGeometry *geometry, CSolver **solver) override;
+
+  /*!
    * \brief Power u . f of the stochastic force f = -curl(a), a = C_B rho k xi (positive = backscatter).
    * \param iPoint - Index of the point.
-   * \param config - Definition of the particular problem.
    * \param node_flow - Flow solver solution.
-   * \param node_turb - Turbulence-model solver solution.
+   * \param node_turb - Turbulence-model solver solution (curl of a in its work buffer, see PrepareVolumeData).
    * \param geometry - Geometrical definition of the problem.
    * \return Power of the stochastic forcing.
    */
-  inline su2double GetPowerStochForcing(unsigned long iPoint, const CConfig *config, const CVariable *node_flow, const CVariable *node_turb, const CGeometry *geometry) {
-
-    const su2double mag = config->GetSBSParam().SBS_Cmag;
-
-    /*--- Forcing intensity at point i, weighted by the LES sensor ---*/
-
-    const su2double tkeEstim_i = GetStochTkeEstimate(iPoint, config, node_flow, node_turb);
-
-    su2double stochVec_i[3] = {0.0};
-    unsigned short startVar = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) ? 2 : 1;
-    for (unsigned short iDim = 0; iDim < nDim; iDim++) {
-      if (config->GetSBSParam().stochSourceType == LANGEVIN)
-        stochVec_i[iDim] = node_turb->GetSolution(iPoint, iDim+startVar);
-      else if (config->GetSBSParam().stochSourceType == ORNSTEIN_UHLENBECK)
-        stochVec_i[iDim] = node_turb->GetOU_Process(iPoint, iDim);
-      else
-        stochVec_i[iDim] = node_turb->GetLangevinSourceTerms(iPoint, iDim);
-      stochVec_i[iDim] *= tkeEstim_i * mag * GetStochForcingScaling(iPoint, config, node_turb) * node_flow->GetDensity(iPoint);
-    }
-
-    /*--- Evaluate the curl of the stochastic vector potential ---*/
-
-    su2double curlStochVec[3] = {0.0};
-
-    for (unsigned short iNode = 0; iNode < geometry->nodes->GetnPoint(iPoint); iNode++) {
-      auto jPoint = geometry->nodes->GetPoint(iPoint, iNode);
-      auto iEdge = geometry->nodes->GetEdge(iPoint, iNode);
-      su2double sign = (geometry->edges->GetNode(iEdge, 0) == iPoint) ? 1.0 : -1.0;
-      auto* normal = geometry->edges->GetNormal(iEdge);
-
-      /*--- Compute forcing intensity at point j ---*/
-
-      const su2double tkeEstim_j = GetStochTkeEstimate(jPoint, config, node_flow, node_turb);
-
-      su2double stochVec_j[3] = {0.0};
-      for (unsigned short iDim = 0; iDim < nDim; iDim++) {
-        if (config->GetSBSParam().stochSourceType == LANGEVIN)
-          stochVec_j[iDim] = node_turb->GetSolution(jPoint, iDim+startVar);
-        else if (config->GetSBSParam().stochSourceType == ORNSTEIN_UHLENBECK)
-          stochVec_j[iDim] = node_turb->GetOU_Process(jPoint, iDim);
-        else
-          stochVec_j[iDim] = node_turb->GetLangevinSourceTerms(jPoint, iDim);
-        stochVec_j[iDim] *= tkeEstim_j * mag * GetStochForcingScaling(jPoint, config, node_turb) * node_flow->GetDensity(jPoint);
-      }
-
-      /*--- Compute fluxes ---*/
-
-      su2double Mean_stochVec[3] = {0.0};
-      for (unsigned short iDim = 0; iDim < nDim; iDim++) {
-        Mean_stochVec[iDim] = 0.5 * (stochVec_i[iDim] + stochVec_j[iDim]);
-      }
-
-      curlStochVec[0] += sign*(normal[1]*Mean_stochVec[2] - normal[2]*Mean_stochVec[1]);
-      curlStochVec[1] += sign*(normal[2]*Mean_stochVec[0] - normal[0]*Mean_stochVec[2]);
-      curlStochVec[2] += sign*(normal[0]*Mean_stochVec[1] - normal[1]*Mean_stochVec[0]);
-    }
-
-    /*--- Compute the power of the stochastic forcing, u . f with f = -curl(a). ---*/
-
+  inline su2double GetPowerStochForcing(unsigned long iPoint, const CVariable *node_flow, const CVariable *node_turb,
+                                        const CGeometry *geometry) const {
     su2double forcingPower = 0.0;
-    for (unsigned short iDim = 0; iDim < nDim; iDim++) {
-      forcingPower -= node_flow->GetVelocity(iPoint, iDim) * curlStochVec[iDim];
-    }
-    forcingPower /= (geometry->nodes->GetVolume(iPoint) + geometry->nodes->GetPeriodicVolume(iPoint));
-    
-    return forcingPower;
+    for (unsigned short iDim = 0; iDim < nDim; iDim++)
+      forcingPower -= node_flow->GetVelocity(iPoint, iDim) * node_turb->GetSBSPeriodicBuf(iPoint, iDim);
+    return forcingPower / (geometry->nodes->GetVolume(iPoint) + geometry->nodes->GetPeriodicVolume(iPoint));
   }
 
   /*!
@@ -514,36 +477,15 @@ protected:
    * \param config - Definition of the particular problem.
    * \param node_flow - Flow solver solution.
    * \param node_turb - Turbulence-model solver solution.
-   * \param geometry - Geometrical definition of the problem.
    * \return Stochastic energy backscatter.
    */
-  inline su2double GetEnergyBackscatter(unsigned long iPoint, const CConfig *config, const CVariable *node_flow, const CVariable *node_turb, const CGeometry *geometry) {
-
-    const su2double mag = config->GetSBSParam().SBS_Cmag;
-
-    /*--- Forcing intensity at point i, weighted by the LES sensor ---*/
-
-    const su2double tkeEstim_i = GetStochTkeEstimate(iPoint, config, node_flow, node_turb);
-
-    su2double stochVec_i[3] = {0.0};
-    unsigned short startVar = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) ? 2 : 1;
-    for (unsigned short iDim = 0; iDim < nDim; iDim++) {
-      if (config->GetSBSParam().stochSourceType == LANGEVIN)
-        stochVec_i[iDim] = node_turb->GetSolution(iPoint, iDim+startVar);
-      else if (config->GetSBSParam().stochSourceType == ORNSTEIN_UHLENBECK)
-        stochVec_i[iDim] = node_turb->GetOU_Process(iPoint, iDim);
-      else
-        stochVec_i[iDim] = node_turb->GetLangevinSourceTerms(iPoint, iDim);
-      stochVec_i[iDim] *= tkeEstim_i * mag * GetStochForcingScaling(iPoint, config, node_turb);
-    }
-
-    /*--- Evaluate the dot product of the stochastic vector and the vorticity vector ---*/
-
-    const auto vorticity = node_flow->GetVorticity(iPoint);
+  inline su2double GetEnergyBackscatter(unsigned long iPoint, const CConfig *config, const CVariable *node_flow,
+                                        const CVariable *node_turb) const {
+    su2double a[3];
+    GetStochPotential(iPoint, config, node_flow, node_turb, a);
+    const auto* vorticity = node_flow->GetVorticity(iPoint);
     su2double energyBackscatter = 0.0;
-    for (unsigned short iDim = 0; iDim < nDim; iDim++)
-      energyBackscatter -= stochVec_i[iDim]*vorticity[iDim];
-
-    return energyBackscatter * node_flow->GetDensity(iPoint);
+    for (unsigned short iDim = 0; iDim < nDim; iDim++) energyBackscatter -= a[iDim] * vorticity[iDim];
+    return energyBackscatter;
   }
 };

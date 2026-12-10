@@ -43,15 +43,6 @@ protected:
   vector<su2activematrix> Inlet_TurbVars;  /*!< \brief Turbulence variables at inlet profiles */
 
   /*!
-   * \brief Exchange the Stochastic Backscatter Model work buffer between matching periodic points.
-   * \param[in] geometry - Geometrical definition of the problem.
-   * \param[in] config - Definition of the particular problem.
-   * \param[in] commType - PERIODIC_SBS_SUM or PERIODIC_SBS_COPY.
-   * \note Must be called by all OpenMP threads, outside master-only regions.
-   */
-  void SBSPeriodicComm(CGeometry *geometry, const CConfig *config, unsigned short commType);
-
-  /*!
    * \brief Error for the Stochastic Backscatter Model on 2D meshes or with rotational periodicity.
    * \param[in] config - Definition of the particular problem.
    */
@@ -69,6 +60,15 @@ protected:
   void ScaleWhiteNoise(CGeometry *geometry, CSolver **solver, const CConfig *config);
 
 public:
+  /*!
+   * \brief Exchange the Stochastic Backscatter Model work buffer between matching periodic points.
+   * \param[in] geometry - Geometrical definition of the problem.
+   * \param[in] config - Definition of the particular problem.
+   * \param[in] commType - PERIODIC_SBS_SUM or PERIODIC_SBS_COPY.
+   * \note Must be called by all OpenMP threads, outside master-only regions. Public for the output.
+   */
+  void SBSPeriodicComm(CGeometry *geometry, const CConfig *config, unsigned short commType);
+
   /*!
    * \brief Destructor of the class.
    */

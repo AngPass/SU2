@@ -1888,6 +1888,8 @@ void COutput::LoadDataIntoSorter(CConfig* config, CGeometry* geometry, CSolver**
 
   } else {
 
+    PrepareVolumeData(config, geometry, solver);
+
     for (iPoint = 0; iPoint < geometry->GetnPointDomain(); iPoint++) {
       buildFieldIndexCache = fieldIndexCache.empty();
       LoadVolumeData(config, geometry, solver, iPoint);

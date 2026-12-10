@@ -1001,6 +1001,11 @@ protected:
   inline virtual void LoadVolumeData(CConfig *config, CGeometry *geometry, CSolver **solver, unsigned long iPoint){}
 
   /*!
+   * \brief Field-wide work needed by LoadVolumeData, done once before the loop over the points.
+   */
+  inline virtual void PrepareVolumeData(CConfig *config, CGeometry *geometry, CSolver **solver) {}
+
+  /*!
    * \brief Set the values of the volume output fields for a point.
    * \param[in] config - Definition of the particular problem.
    * \param[in] geometry - Geometrical definition of the problem.

@@ -26,6 +26,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <sstream>
 #include <string>
 #include <sstream>
@@ -39,6 +40,7 @@
 #include "../../../Common/include/toolboxes/sbs_restart_toolbox.hpp"
 #include "../../include/output/filewriter/CParallelDataSorter.hpp"
 #include "../../include/solvers/CSolver.hpp"
+#include "../../include/solvers/CTurbSolver.hpp"
 #include "../../include/variables/CPrimitiveIndices.hpp"
 #include "../../include/fluid/CCoolProp.hpp"
 
@@ -4414,6 +4416,41 @@ void CFlowOutput::SetTimeAveragedFields(const CConfig *config) {
   }
 }
 
+void CFlowOutput::PrepareVolumeData(CConfig *config, CGeometry *geometry, CSolver **solver) {
+  if (!config->GetTime_Domain() || !config->GetSBSParam().StochasticBackscatter ||
+      config->GetKind_HybridRANSLES() == NO_HYBRIDRANSLES || config->GetKind_Turb_Model() == TURB_MODEL::NONE) return;
+
+  const auto* nodeFlow = solver[FLOW_SOL]->GetNodes();
+  auto* nodeTurb = solver[TURB_SOL]->GetNodes();
+
+  /*--- Stochastic potential at all points, halos included. ---*/
+  std::vector<std::array<su2double,3>> a(geometry->GetnPoint());
+  for (unsigned long iPoint = 0; iPoint < geometry->GetnPoint(); iPoint++)
+    GetStochPotential(iPoint, config, nodeFlow, nodeTurb, a[iPoint].data());
+
+  /*--- Green-Gauss curl times the volume, interior edges only (as before). ---*/
+  for (unsigned long iPoint = 0; iPoint < geometry->GetnPointDomain(); iPoint++) {
+    su2double curl[3] = {0.0, 0.0, 0.0};
+    for (unsigned short iNode = 0; iNode < geometry->nodes->GetnPoint(iPoint); iNode++) {
+      const auto jPoint = geometry->nodes->GetPoint(iPoint, iNode);
+      const auto iEdge = geometry->nodes->GetEdge(iPoint, iNode);
+      const su2double sign = (geometry->edges->GetNode(iEdge, 0) == iPoint) ? 1.0 : -1.0;
+      const auto* normal = geometry->edges->GetNormal(iEdge);
+      su2double n[3] = {0.0, 0.0, 0.0}, m[3];
+      for (unsigned short iDim = 0; iDim < nDim; iDim++) n[iDim] = normal[iDim];
+      for (unsigned short iDim = 0; iDim < 3; iDim++) m[iDim] = 0.5*(a[iPoint][iDim] + a[jPoint][iDim]);
+      curl[0] += sign*(n[1]*m[2] - n[2]*m[1]);
+      curl[1] += sign*(n[2]*m[0] - n[0]*m[2]);
+      curl[2] += sign*(n[0]*m[1] - n[1]*m[0]);
+    }
+    for (unsigned short iDim = 0; iDim < 3; iDim++) nodeTurb->SetSBSPeriodicBuf(iPoint, iDim, curl[iDim]);
+  }
+
+  /*--- Add the contributions of the matching periodic points. ---*/
+  if (config->GetnMarker_Periodic() > 0)
+    dynamic_cast<CTurbSolver*>(solver[TURB_SOL])->SBSPeriodicComm(geometry, config, PERIODIC_SBS_SUM);
+}
+
 void CFlowOutput::LoadTimeAveragedData(unsigned long iPoint, CVariable *Node_Flow, CVariable *Node_Turb, const CConfig *config, const CGeometry *geometry){
   SetAvgVolumeOutputValue("MEAN_DENSITY", iPoint, Node_Flow->GetDensity(iPoint));
   SetAvgVolumeOutputValue("MEAN_VELOCITY-X", iPoint, Node_Flow->GetVelocity(iPoint,0));
@@ -4596,8 +4633,8 @@ void CFlowOutput::LoadTimeAveragedData(unsigned long iPoint, CVariable *Node_Flo
       SetAvgVolumeOutputValue("MEAN_SOURCE_LANGEVIN-X", iPoint, Node_Turb->GetLangevinSourceTerms(iPoint, 0));
       SetAvgVolumeOutputValue("MEAN_SOURCE_LANGEVIN-Y", iPoint, Node_Turb->GetLangevinSourceTerms(iPoint, 1));
       SetAvgVolumeOutputValue("MEAN_SOURCE_LANGEVIN-Z", iPoint, Node_Turb->GetLangevinSourceTerms(iPoint, 2));
-      SetAvgVolumeOutputValue("MEAN_STOCHASTIC_POWER", iPoint, GetPowerStochForcing(iPoint, config, Node_Flow, Node_Turb, geometry));
-      SetAvgVolumeOutputValue("MEAN_ENERGY_BACKSCATTER", iPoint, GetEnergyBackscatter(iPoint, config, Node_Flow, Node_Turb, geometry));
+      SetAvgVolumeOutputValue("MEAN_STOCHASTIC_POWER", iPoint, GetPowerStochForcing(iPoint, Node_Flow, Node_Turb, geometry));
+      SetAvgVolumeOutputValue("MEAN_ENERGY_BACKSCATTER", iPoint, GetEnergyBackscatter(iPoint, config, Node_Flow, Node_Turb));
     }
   }
 }
