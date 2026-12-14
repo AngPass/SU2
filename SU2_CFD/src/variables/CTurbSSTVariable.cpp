@@ -59,11 +59,7 @@ CTurbSSTVariable::CTurbSSTVariable(su2double kine, su2double omega, su2double mu
   muT.resize(nPoint) = mut;
 
   if (config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES) {
-    DES_LengthScale.resize(nPoint) = su2double(0.0);
     DES_FilterWidth.resize(nPoint) = su2double(0.0);
-    F_DES.resize(nPoint) = su2double(1.0);
-    lesMode.resize(nPoint) = su2double(0.0);
-    Vortex_Tilting.resize(nPoint) = su2double(0.0);
 
     /*--- Mean fields and work arrays of the Stochastic Backscatter Model / FILTER_STRESSES, not
           needed by the boundary ghost rows. ---*/
@@ -94,53 +90,6 @@ CTurbSSTVariable::CTurbSSTVariable(su2double kine, su2double omega, su2double mu
         Undivided_Laplacian.resize(nPoint, nVar) = su2double(0.0);
     }
   }
-}
-
-void CTurbSSTVariable::SetVortex_Tilting(unsigned long iPoint, CMatrixView<const su2double> PrimGrad_Flow,
-                                         const su2double* Vorticity, su2double LaminarViscosity) {
-
-  su2double Strain[3][3] = {{0,0,0}, {0,0,0}, {0,0,0}}, Omega, StrainDotVort[3], numVecVort[3];
-  su2double numerator, trace0, trace1, denominator;
-
-  AD::StartPreacc();
-  AD::SetPreaccIn(PrimGrad_Flow, nDim+1, nDim);
-  AD::SetPreaccIn(Vorticity, 3);
-  /*--- Eddy viscosity ---*/
-  AD::SetPreaccIn(muT(iPoint));
-  /*--- Laminar viscosity --- */
-  AD::SetPreaccIn(LaminarViscosity);
-
-  Strain[0][0] = PrimGrad_Flow[1][0];
-  Strain[1][0] = 0.5*(PrimGrad_Flow[2][0] + PrimGrad_Flow[1][1]);
-  Strain[0][1] = 0.5*(PrimGrad_Flow[1][1] + PrimGrad_Flow[2][0]);
-  Strain[1][1] = PrimGrad_Flow[2][1];
-  if (nDim == 3){
-    Strain[0][2] = 0.5*(PrimGrad_Flow[3][0] + PrimGrad_Flow[1][2]);
-    Strain[1][2] = 0.5*(PrimGrad_Flow[3][1] + PrimGrad_Flow[2][2]);
-    Strain[2][0] = 0.5*(PrimGrad_Flow[1][2] + PrimGrad_Flow[3][0]);
-    Strain[2][1] = 0.5*(PrimGrad_Flow[2][2] + PrimGrad_Flow[3][1]);
-    Strain[2][2] = PrimGrad_Flow[3][2];
-  }
-
-  Omega = sqrt(Vorticity[0]*Vorticity[0] + Vorticity[1]*Vorticity[1]+ Vorticity[2]*Vorticity[2]);
-
-  StrainDotVort[0] = Strain[0][0]*Vorticity[0]+Strain[0][1]*Vorticity[1]+Strain[0][2]*Vorticity[2];
-  StrainDotVort[1] = Strain[1][0]*Vorticity[0]+Strain[1][1]*Vorticity[1]+Strain[1][2]*Vorticity[2];
-  StrainDotVort[2] = Strain[2][0]*Vorticity[0]+Strain[2][1]*Vorticity[1]+Strain[2][2]*Vorticity[2];
-
-  numVecVort[0] = StrainDotVort[1]*Vorticity[2] - StrainDotVort[2]*Vorticity[1];
-  numVecVort[1] = StrainDotVort[2]*Vorticity[0] - StrainDotVort[0]*Vorticity[2];
-  numVecVort[2] = StrainDotVort[0]*Vorticity[1] - StrainDotVort[1]*Vorticity[0];
-
-  numerator = sqrt(6.0) * sqrt(numVecVort[0]*numVecVort[0] + numVecVort[1]*numVecVort[1] + numVecVort[2]*numVecVort[2]);
-  trace0 = 3.0*(pow(Strain[0][0],2.0) + pow(Strain[1][1],2.0) + pow(Strain[2][2],2.0));
-  trace1 = pow(Strain[0][0] + Strain[1][1] + Strain[2][2],2.0);
-  denominator = pow(Omega, 2.0) * sqrt(trace0-trace1);
-
-  Vortex_Tilting(iPoint) = (numerator/denominator) * max(1.0,0.2*LaminarViscosity/muT(iPoint));
-
-  AD::SetPreaccOut(Vortex_Tilting(iPoint));
-  AD::EndPreacc();
 }
 
 void CTurbSSTVariable::SetBlendingFunc(unsigned long iPoint, su2double val_viscosity,

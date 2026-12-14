@@ -60,6 +60,7 @@ CTurbSSTSolver::CTurbSSTSolver(CGeometry *geometry, CConfig *config, const CSolv
   /*--- Define geometry constants in the solver structure ---*/
 
   nDim = geometry->GetnDim();
+  nSymMat = 3 * (nDim - 1);
 
   /*--- Add Langevin equations if the Stochastic Backscatter Model is used ---*/
 
@@ -137,6 +138,28 @@ CTurbSSTSolver::CTurbSSTSolver(CGeometry *geometry, CConfig *config, const CSolv
 
   su2double kine_Inf  = 3.0/2.0*(VelMag2*Intensity*Intensity);
   su2double omega_Inf = rhoInf*kine_Inf/(muLamInf*viscRatio);
+
+  /*--- Free-stream k and omega from SST_OPTIONS= TMR_FREESTREAM or SST_SUST_*_AMB, if set. ---*/
+  if (config->GetSSTFreeStreamFromOptions()) {
+    kine_Inf = config->GetTke_FreeStreamND();
+    omega_Inf = config->GetOmega_FreeStreamND();
+  }
+
+  /*--- The free-stream k and omega set the initial field, far-field states, inlet profile defaults, fixed values,
+   DLL limits and the ambient values of the sustaining terms. ---*/
+  bool freeStreamUsed = !config->GetRestart() || sstParsedOptions.dll || sstParsedOptions.sust ||
+                        config->GetInlet_Profile_From_File() || config->GetTurb_Fixed_Values();
+  for (unsigned short iMarker = 0; iMarker < config->GetnMarker_All(); iMarker++)
+    freeStreamUsed |= (config->GetMarker_All_KindBC(iMarker) == FAR_FIELD);
+
+  if (freeStreamUsed && !(kine_Inf > 0.0 && omega_Inf > 0.0 && std::isfinite(SU2_TYPE::GetValue(kine_Inf)) &&
+                          std::isfinite(SU2_TYPE::GetValue(omega_Inf)))) {
+    SU2_MPI::Error("SST: the free-stream k and omega must be positive and finite.\n"
+                   "Set FREESTREAM_TURBULENCEINTENSITY > 0 and FREESTREAM_TURB2LAMVISCRATIO > 0 with a nonzero\n"
+                   "free-stream velocity (also needed by SST_OPTIONS= TMR_FREESTREAM). With zero free-stream velocity\n"
+                   "(e.g. MACH_NUMBER= 0 with grid motion), use SST_OPTIONS= SUSTAINING with SST_SUST_TKE_AMB and\n"
+                   "SST_SUST_OMEGA_AMB.", CURRENT_FUNCTION);
+  }
 
   Solution_Inf[0] = kine_Inf;
   Solution_Inf[1] = omega_Inf;
@@ -261,6 +284,8 @@ void CTurbSSTSolver::Preprocessing(CGeometry *geometry, CSolver **solver_contain
   SU2_ZONE_SCOPED
   SU2_OMP_SAFE_GLOBAL_ACCESS(config->SetGlobalParam(config->GetKind_Solver(), RunTime_EqSystem);)
 
+  const auto kind_hybridRANSLES = config->GetKind_HybridRANSLES();
+
   /*--- Upwind second order reconstruction and gradients ---*/
   CommonPreprocessing(geometry, config, Output);
 
@@ -268,8 +293,6 @@ void CTurbSSTSolver::Preprocessing(CGeometry *geometry, CSolver **solver_contain
   const auto& sbs = config->GetSBSParam();
   if (!Output && sbs.StochasticBackscatter && sbs.stochSourceType == LANGEVIN && sbs.SBS_Kappa4 > 0.0)
     SetUndivided_Laplacian(geometry, config);
-
-  const auto kind_hybridRANSLES = config->GetKind_HybridRANSLES();
 
   if (kind_hybridRANSLES != NO_HYBRIDRANSLES) {
 
@@ -281,16 +304,20 @@ void CTurbSSTSolver::Preprocessing(CGeometry *geometry, CSolver **solver_contain
       SU2_OMP_FOR_STAT(omp_chunk_size)
       for (unsigned long iPoint = 0; iPoint < nPoint; iPoint++){
         auto Vorticity = flowNodes->GetVorticity(iPoint);
-        auto PrimGrad_Flow = flowNodes->GetGradient_Primitive(iPoint);
+        auto VelGrad = flowNodes->GetGradient_Primitive(iPoint) + prim_idx.Velocity();
         auto Laminar_Viscosity = flowNodes->GetLaminarViscosity(iPoint);
-        nodes->SetVortex_Tilting(iPoint, PrimGrad_Flow, Vorticity, Laminar_Viscosity);
+        nodes->SetVortex_Tilting(iPoint, VelGrad, Vorticity, Laminar_Viscosity);
       }
       END_SU2_OMP_FOR
     }
 
-    /*--- Compute the DES length scale ---*/
+    /*--- Compute the DES length scale on the domain points and send it to the halo points, as for SA.
+     The EDDES length scale needs the full neighbourhood of the point, which halo points do not have. ---*/
 
     SetDES_LengthScale(solver_container, geometry, config);
+
+    InitiateComms(geometry, config, MPI_QUANTITIES::DES_LENGTHSCALE);
+    CompleteComms(geometry, config, MPI_QUANTITIES::DES_LENGTHSCALE);
 
     bool backscatter = config->GetSBSParam().StochasticBackscatter;
     bool backscatterInBox = config->GetSBSParam().StochBackscatterInBox;
@@ -380,7 +407,7 @@ void CTurbSSTSolver::Postprocessing(CGeometry *geometry, CSolver **solver_contai
     const su2double kine = nodes->GetSolution(iPoint,0);
     const su2double omega = nodes->GetSolution(iPoint,1);
 
-    const auto& eddy_visc_var = sstParsedOptions.version == SST_OPTIONS::V1994 ? VorticityMag : StrainMag;
+    const su2double eddy_visc_var = sstParsedOptions.version == SST_OPTIONS::V1994 ? VorticityMag : StrainMag;
     const su2double muT = max(0.0, rho * a1 * kine / max(a1 * omega, eddy_visc_var * F2));
 
     nodes->SetmuT(iPoint, muT);
@@ -517,7 +544,7 @@ void CTurbSSTSolver::Source_Residual(CGeometry *geometry, CSolver **solver_conta
     }
 
     if (config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES) {
-      numerics->SetFDDES(nodes->GetF_DES(iPoint), 0.0);
+      numerics->SetHybridLengthScale(nodes->GetDES_LengthScale(iPoint));
 
       /*--- FILTER_STRESSES correction of the k production. ---*/
 
@@ -753,7 +780,7 @@ void CTurbSSTSolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contai
     su2double solution[MAXNVAR] = {k, omega};
 
     nodes->SetSolution_Old(iPoint_Neighbor,solution);
-    nodes->SetSolution(iPoint,solution);
+    nodes->SetSolution(iPoint_Neighbor,solution);
 
     LinSysRes.SetBlock_Zero(iPoint_Neighbor);
 
@@ -768,255 +795,200 @@ void CTurbSSTSolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contai
 void CTurbSSTSolver::SetDES_LengthScale(CSolver **solver, CGeometry *geometry, CConfig *config){
   SU2_ZONE_SCOPED
 
-  const auto kindHybridRANSLES = config->GetKind_HybridRANSLES();
-
-  const su2double cDES_1 = config->GetConst_DES_1();
-  const su2double cDES_2 = config->GetConst_DES_2();
-  const su2double beta_star = constants[6];
-  const su2double k2 = pow(0.41, 2);
-  const su2double f_max = 1.0, f_min = 0.1, a1 = 0.15, a2 = 0.3;
+  const auto kind_hybridRANSLES = config->GetKind_HybridRANSLES();
 
   auto* flowNodes = su2staticcast_p<CFlowVariable*>(solver[FLOW_SOL]->GetNodes());
 
+  const su2double C_DES1 = config->GetConst_DES_1();
+  const su2double C_DES2 = config->GetConst_DES_2();
+  const su2double LES_FilterWidth = config->GetLES_FilterWidth();
+  const bool enforceLES = config->GetEnforceLES();
+
+  /*--- Work space of the EDDES length scale, private to each thread and reused for all its points. ---*/
+  ShearLayerWorkspace slaWorkspace;
+
   SU2_OMP_FOR_DYN(omp_chunk_size)
-  for (auto iPoint = 0ul; iPoint < nPointDomain; iPoint++){
+  for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++){
 
-    const auto coord_i       = geometry->nodes->GetCoord(iPoint);
-    const auto nNeigh        = geometry->nodes->GetnPoint(iPoint);
-    const auto wallDistance  = geometry->nodes->GetWall_Distance(iPoint);
-    const auto velocityGrad  = flowNodes->GetVelocityGradient(iPoint);
-    const auto vorticity     = flowNodes->GetVorticity(iPoint);
-    const auto density       = flowNodes->GetDensity(iPoint);
-    const auto laminarViscosity = flowNodes->GetLaminarViscosity(iPoint);
-    const auto eddyViscosity    = nodes->GetmuT(iPoint);
-    const su2double kinematicViscosity     = laminarViscosity/density;
-    const su2double kinematicViscosityTurb = eddyViscosity/density;
-    const su2double k = nodes->GetSolution(iPoint, 0);
-    const su2double omega = max(nodes->GetSolution(iPoint, 1), 1e-10);
-    const su2double F1 = nodes->GetF1blending(iPoint);
-    const su2double constDES = cDES_1*F1 + cDES_2*(1.0-F1);
-    const su2double distRANS = sqrt(k)/(omega*beta_star);
+    const su2double StrainMag = max(flowNodes->GetStrainMag(iPoint), 1e-12);
+    const auto Vorticity      = flowNodes->GetVorticity(iPoint);
+    const su2double VortMag   = max(GeometryToolbox::Norm(3, Vorticity), 1e-12);
 
-    su2double uijuij = 0.0;
-    for(auto iDim = 0u; iDim < nDim; iDim++){
-      for(auto jDim = 0u; jDim < nDim; jDim++){
-        uijuij += pow(velocityGrad[iDim][jDim], 2);
+    const su2double kappa2 = 0.41*0.41;
+    const su2double wallDist2 = geometry->nodes->GetWall_Distance(iPoint)*geometry->nodes->GetWall_Distance(iPoint);
+    /*--- kappa^2 d^2 sqrt(U_ij U_ij), the denominator of r_d. ---*/
+    const su2double rdDenom = max(kappa2*wallDist2 * sqrt(0.5 * (StrainMag*StrainMag + VortMag*VortMag)), 1e-10);
+
+    const su2double eddyVisc = nodes->GetmuT(iPoint)/flowNodes->GetDensity(iPoint);
+    const su2double lamVisc = flowNodes->GetLaminarViscosity(iPoint)/flowNodes->GetDensity(iPoint);
+
+    /*--- User-specified LES_FILTER_WIDTH replaces the grid-based filter width of every model. ---*/
+    const su2double h_max = (LES_FilterWidth > 0.0) ? LES_FilterWidth : geometry->nodes->GetMaxLength(iPoint);
+    su2double h_wn = 0.0;
+    if (kind_hybridRANSLES == SST_IDDES || kind_hybridRANSLES == SST_SIDDES) {
+      const auto normal = geometry->nodes->GetWallNormal(iPoint);
+      if (normal != nullptr) {
+        const auto coord = geometry->nodes->GetCoord(iPoint);
+        for (const auto neighbor : geometry->nodes->GetPoints(iPoint)) {
+          const auto neighborCoord = geometry->nodes->GetCoord(neighbor);
+          h_wn = max(h_wn, GeometryToolbox::WallNormalEdgeLength(nDim, coord, neighborCoord, normal));
+        }
       }
     }
-    uijuij = sqrt(fabs(uijuij));
-    uijuij = max(uijuij,1e-10);
+    const su2double C_DES = C_DES1 * nodes->GetF1blending(iPoint) + C_DES2 * (1-nodes->GetF1blending(iPoint));
+    const su2double l_RANS = max(sqrt(max(nodes->GetSolution(iPoint, 0), 0.0)) /
+                                 max(constants[6] * nodes->GetSolution(iPoint, 1), 1e-10), 1e-10);
 
-    const su2double LES_FilterWidth = config->GetLES_FilterWidth();
+    su2double DES_lengthScale = 0.0;
 
-    su2double lengthScale = 0.0, lesSensor = 0.0, desFilterWidth = 0.0;
+    /*--- LES filter width Delta of the model (also used by the Stochastic Backscatter Model). ---*/
+    su2double Delta = h_max;
 
-    switch(kindHybridRANSLES){
+    /*--- DDES uses f_d only when the LES length is shorter. IDDES always blends the two lengths, so its
+     LES weight is 1-ftilda_d even when the LES length exceeds the RANS length. ---*/
+    su2double lesSensor = 0.0;
+
+    switch(kind_hybridRANSLES){
       case SST_DES: {
-        /*--- Detached Eddy Simulation (DES97), SST counterpart of SA_DES. ---*/
+        /*--- DES97, SST counterpart of SA_DES (Strelets 2001). ---*/
 
-        desFilterWidth = geometry->nodes->GetMaxLength(iPoint);
-        if (LES_FilterWidth > 0.0){
-          desFilterWidth = LES_FilterWidth;
-        }
-        const su2double distDES = constDES * desFilterWidth;
-        lengthScale = min(distDES,distRANS);
-        lesSensor = (distRANS<=distDES) ? 0.0 : 1.0;
-
-        if (config->GetEnforceLES()) {
-          lengthScale = distDES;
-          lesSensor = 1.0;
-        }
+        const su2double l_LES = C_DES * Delta;
+        DES_lengthScale = min(l_RANS, l_LES);
+        if (l_RANS > l_LES) lesSensor = 1.0;
 
         break;
       }
+      /*--- SST DDES and IDDES follow Gritskevich et al. (DOI:10.1007/s10494-011-9378-4). ---*/
       case SST_DDES: {
-        /*--- Delayed DES with Delta_max SGS, Gritskevich et al.,
-         Flow Turbulence Combust - 2012 ---*/
 
-        desFilterWidth = geometry->nodes->GetMaxLength(iPoint);
-        if (LES_FilterWidth > 0.0){
-          desFilterWidth = LES_FilterWidth;
-        }
+        const su2double r_d = (eddyVisc + lamVisc) / rdDenom;
+        const su2double C_d1 = 20.0;
+        const su2double C_d2 = 3.0;
 
-        const su2double r_d = (kinematicViscosityTurb+kinematicViscosity)/(uijuij*k2*pow(wallDistance, 2.0));
-        const su2double f_d = 1.0-tanh(pow(20.0*r_d,3.0));
+        const su2double f_d = 1 - tanh(pow(C_d1 * r_d, C_d2));
 
-        const su2double distDES = constDES * desFilterWidth;
-        /*--- Same as distRANS-f_d*max(0,distRANS-distDES), without the cancellation of that
-              difference when distRANS >> distDES. ---*/
-        lengthScale = (distRANS<=distDES) ? su2double(distRANS) : su2double((1.0-f_d)*distRANS + f_d*distDES);
-        lesSensor = (distRANS<=distDES) ? 0.0 : f_d;
+        const su2double l_LES = C_DES * Delta;
 
-        if (config->GetEnforceLES()) {
-          lengthScale = distDES;
-          lesSensor = 1.0;
-        }
+        /*--- = l_RANS - f_d max(0, l_RANS - l_LES), without the cancellation when l_RANS >> l_LES. ---*/
+        DES_lengthScale = (l_RANS <= l_LES) ? su2double(l_RANS) : su2double((1.0 - f_d)*l_RANS + f_d*l_LES);
+        if (l_RANS > l_LES) lesSensor = f_d;
 
         break;
       }
       case SST_ZDES: {
-        /*--- Zonal DES: Delayed DES with Vorticity based SGS, Deck,
-         Theoretical and Computational Fluid Dynamics - 2012 ---*/
+        /*--- DDES with the vorticity-based subgrid length-scale of Deck (Theor. Comput. Fluid Dyn. 26, 2012). ---*/
 
-        const su2double deltaDDES = geometry->nodes->GetMaxLength(iPoint);
+        const su2double r_d = (eddyVisc + lamVisc) / rdDenom;
+        const su2double f_d = 1 - tanh(pow(20.0 * r_d, 3.0));
 
-        su2double delta[MAXNDIM] = {}, ratioOmega[MAXNDIM] = {};
-
-        for (const auto jPoint : geometry->nodes->GetPoints(iPoint)) {
-          const auto coord_j = geometry->nodes->GetCoord(jPoint);
-          for (auto iDim = 0u; iDim < nDim; iDim++){
-            const su2double deltaAux = abs(coord_j[iDim] - coord_i[iDim]);
-            delta[iDim] = max(delta[iDim], deltaAux);
+        /*--- The vorticity-based filter width is undefined without vorticity, and only used in the LES region. ---*/
+        const su2double omegaNorm = GeometryToolbox::Norm(3, Vorticity);
+        if (LES_FilterWidth <= 0.0 && f_d >= 0.99 && omegaNorm > EPS) {
+          const auto coord_i = geometry->nodes->GetCoord(iPoint);
+          su2double delta[MAXNDIM] = {}, ratioOmega[MAXNDIM] = {};
+          for (const auto jPoint : geometry->nodes->GetPoints(iPoint)) {
+            const auto coord_j = geometry->nodes->GetCoord(jPoint);
+            for (auto iDim = 0u; iDim < nDim; iDim++)
+              delta[iDim] = max(delta[iDim], fabs(coord_j[iDim] - coord_i[iDim]));
           }
+          for (auto iDim = 0u; iDim < 3; iDim++) ratioOmega[iDim] = Vorticity[iDim]/omegaNorm;
+
+          Delta = sqrt(pow(ratioOmega[0], 2)*delta[1]*delta[2] +
+                       pow(ratioOmega[1], 2)*delta[0]*delta[2] +
+                       pow(ratioOmega[2], 2)*delta[0]*delta[1]);
         }
 
-        const su2double omegaNorm = GeometryToolbox::Norm(3, vorticity);
-        const bool zeroVorticity = (omegaNorm <= EPS);
-
-        for (auto iDim = 0u; iDim < 3; iDim++){
-          ratioOmega[iDim] = zeroVorticity ? su2double(0.0) : su2double(vorticity[iDim]/omegaNorm);
-        }
-
-        desFilterWidth = sqrt(pow(ratioOmega[0], 2)*delta[1]*delta[2] +
-                              pow(ratioOmega[1], 2)*delta[0]*delta[2] +
-                              pow(ratioOmega[2], 2)*delta[0]*delta[1]);
-
-        const su2double r_d = (kinematicViscosityTurb+kinematicViscosity)/(uijuij*k2*pow(wallDistance, 2.0));
-        const su2double f_d = 1.0-tanh(pow(20.0*r_d,3.0));
-
-        /*--- The vorticity-based filter width is undefined without vorticity. ---*/
-        if (f_d < 0.99 || zeroVorticity){
-          desFilterWidth = deltaDDES;
-        }
-
-        if (LES_FilterWidth > 0.0){
-          desFilterWidth = LES_FilterWidth;
-        }
-        const su2double distDES = constDES * desFilterWidth;
-        /*--- Same as distRANS-f_d*max(0,distRANS-distDES), without the cancellation of that
-              difference when distRANS >> distDES. ---*/
-        lengthScale = (distRANS<=distDES) ? su2double(distRANS) : su2double((1.0-f_d)*distRANS + f_d*distDES);
-        lesSensor = (distRANS<=distDES) ? 0.0 : f_d;
-
-        if (config->GetEnforceLES()) {
-          lengthScale = distDES;
-          lesSensor = 1.0;
-        }
-
-        break;
-      }
-      case SST_EDDES: {
-        /*--- Enhanced DDES with Shear Layer Adapted SGS, Shur et al.,
-         Flow Turbulence Combust - 2015 ---*/
-
-        su2double vortexTiltingMeasure = nodes->GetVortex_Tilting(iPoint);
-
-        const su2double omegaNorm = GeometryToolbox::Norm(3, vorticity);
-        const bool zeroVorticity = (omegaNorm <= EPS);
-
-        su2double ratioOmega[MAXNDIM] = {};
-
-        for (auto iDim = 0; iDim < 3; iDim++){
-          ratioOmega[iDim] = zeroVorticity ? su2double(0.0) : su2double(vorticity[iDim]/omegaNorm);
-        }
-
-        const su2double deltaDDES = geometry->nodes->GetMaxLength(iPoint);
-
-        su2double ln_max = 0.0;
-        for (const auto jPoint : geometry->nodes->GetPoints(iPoint)) {
-          const auto coord_j = geometry->nodes->GetCoord(jPoint);
-          su2double delta[MAXNDIM] = {};
-          for (auto iDim = 0u; iDim < nDim; iDim++){
-            delta[iDim] = fabs(coord_j[iDim] - coord_i[iDim]);
-          }
-          su2double ln[3];
-          ln[0] = delta[1]*ratioOmega[2] - delta[2]*ratioOmega[1];
-          ln[1] = delta[2]*ratioOmega[0] - delta[0]*ratioOmega[2];
-          ln[2] = delta[0]*ratioOmega[1] - delta[1]*ratioOmega[0];
-          const su2double aux_ln = sqrt(ln[0]*ln[0] + ln[1]*ln[1] + ln[2]*ln[2]);
-          ln_max = max(ln_max, aux_ln);
-          vortexTiltingMeasure += nodes->GetVortex_Tilting(jPoint);
-        }
-        vortexTiltingMeasure /= (nNeigh + 1);
-
-        const su2double f_kh = max(f_min,
-                                   min(f_max,
-                                       f_min + ((f_max - f_min)/(a2 - a1)) * (vortexTiltingMeasure - a1)));
-
-        const su2double r_d = (kinematicViscosityTurb+kinematicViscosity)/(uijuij*k2*pow(wallDistance, 2.0));
-        const su2double f_d = 1.0-tanh(pow(20.0*r_d,3.0));
-
-        desFilterWidth = (ln_max/sqrt(3.0)) * f_kh;
-        /*--- The shear-layer-adapted filter width is undefined without vorticity. ---*/
-        if (f_d < 0.999 || zeroVorticity){
-          desFilterWidth = deltaDDES;
-        }
-
-        if (LES_FilterWidth > 0.0){
-          desFilterWidth = LES_FilterWidth;
-        }
-        const su2double distDES = constDES * desFilterWidth;
-        /*--- Same as distRANS-f_d*max(0,distRANS-distDES), without the cancellation of that
-              difference when distRANS >> distDES. ---*/
-        lengthScale = (distRANS<=distDES) ? su2double(distRANS) : su2double((1.0-f_d)*distRANS + f_d*distDES);
-        lesSensor = (distRANS<=distDES) ? 0.0 : f_d;
-
-        if (config->GetEnforceLES()) {
-          lengthScale = distDES;
-          lesSensor = 1.0;
-        }
+        const su2double l_LES = C_DES * Delta;
+        /*--- = l_RANS - f_d max(0, l_RANS - l_LES), without the cancellation when l_RANS >> l_LES. ---*/
+        DES_lengthScale = (l_RANS <= l_LES) ? su2double(l_RANS) : su2double((1.0 - f_d)*l_RANS + f_d*l_LES);
+        if (l_RANS > l_LES) lesSensor = f_d;
 
         break;
       }
       case SST_IDDES: {
-        /*--- Improved Delayed DES with WMLES capability, Shur et al.,
-         recalibrated for the SST model by Gritskevich et al.,
-         Flow Turbulence Combust - 2012 (Appendix 2, full formulation with f_e). ---*/
 
-        const su2double Cw = 0.15, Cl = 5.0, Ct = 1.87;
+        // Constants
+        const su2double C_w = 0.15;
+        const su2double C_dt1 = 20.0;
+        const su2double C_dt2 = 3.0;
+        const su2double C_l = 5.0;
+        const su2double C_t = 1.87;
 
-        su2double hmax = geometry->nodes->GetMaxLength(iPoint);
-        if (LES_FilterWidth > 0.0){
-          hmax = LES_FilterWidth;
-        }
+        const su2double alpha = 0.25 - sqrt(wallDist2) / h_max;
+        const su2double f_b = min(2.0 * exp(-9.0 * alpha*alpha), 1.0);
+        const su2double r_dt = eddyVisc / rdDenom;
+        const su2double f_dt = 1 - tanh(pow(C_dt1 * r_dt, C_dt2));
+        const su2double ftilda_d = max(1.0 - f_dt, f_b);
 
-        /*--- Delta_IDDES, Eq. 9: clips the grid filter width close to the wall. ---*/
-        desFilterWidth = min(Cw*max(wallDistance, hmax), hmax);
-        const su2double distLES = constDES * desFilterWidth;
-
-        const su2double alpha = 0.25 - wallDistance/hmax;
-
-        /*--- DDES-branch shielding function f_dt, Eq. 10. ---*/
-        const su2double r_dt = kinematicViscosityTurb/(uijuij*k2*pow(wallDistance, 2.0));
-        const su2double f_dt = 1.0-tanh(pow(20.0*r_dt,3.0));
-        const su2double f_b  = min(2.0*exp(-9.0*pow(alpha, 2.0)), 1.0);
-        const su2double f_dTilde = max(1.0-f_dt, f_b);
-
-        /*--- Elevating function f_e, Eq. 11: counters the log-layer mismatch
-         by locally boosting the RANS Reynolds stresses near the RANS/LES interface. ---*/
-        const su2double r_dl = kinematicViscosity/(uijuij*k2*pow(wallDistance, 2.0));
-        const su2double f_t = tanh(pow(pow(Ct, 2.0)*r_dt, 3.0));
-        const su2double f_l = tanh(pow(pow(Cl, 2.0)*r_dl, 10.0));
+        const su2double r_dl = lamVisc / rdDenom;
+        const su2double f_l = tanh(pow(C_l*C_l*r_dl, 10.0));
+        const su2double f_t = tanh(pow(C_t*C_t*r_dt, 3.0));
         const su2double f_e2 = 1.0 - max(f_t, f_l);
-        const su2double f_e1 = (alpha >= 0.0) ? 2.0*exp(-11.09*pow(alpha, 2.0)) : 2.0*exp(-9.0*pow(alpha, 2.0));
-        const su2double f_e = f_e2 * max(f_e1-1.0, 0.0);
+        const su2double f_e1 = alpha >= 0.0 ? 2.0 * exp(-11.09*alpha*alpha) : 2.0 * exp(-9.0*alpha*alpha);
+        const su2double f_e = f_e2 * max((f_e1 - 1.0), 0.0);
 
-        lengthScale = f_dTilde*(1.0+f_e)*distRANS + (1.0-f_dTilde)*distLES;
-        lesSensor = 1.0 - f_dTilde;
+        Delta = min(max(C_w * max(sqrt(wallDist2), h_max), h_wn), h_max);
+        const su2double l_LES = C_DES * Delta;
 
-        if (config->GetEnforceLES()) {
-          lengthScale = distLES;
-          lesSensor = 1.0;
-        }
+        DES_lengthScale = ftilda_d *(1.0+f_e)*l_RANS + (1.0 - ftilda_d) * l_LES;
+        lesSensor = 1.0 - ftilda_d;
+
+        break;
+      }
+      case SST_SIDDES: {
+        /*--- Simplified IDDES of Gritskevich et al. (Section 5 and Eq. 12): IDDES without the elevating
+         function f_e. ---*/
+
+        // Constants
+        const su2double C_w = 0.15;
+        const su2double C_dt1 = 20.0;
+        const su2double C_dt2 = 3.0;
+
+        const su2double alpha = 0.25 - sqrt(wallDist2) / h_max;
+        const su2double f_b = min(2.0 * exp(-9.0 * alpha*alpha), 1.0);
+        const su2double r_dt = eddyVisc / rdDenom;
+        const su2double f_dt = 1 - tanh(pow(C_dt1 * r_dt, C_dt2));
+        const su2double ftilda_d = max(1.0 - f_dt, f_b);
+
+        Delta = min(max(C_w * max(sqrt(wallDist2), h_max), h_wn), h_max);
+        const su2double l_LES = C_DES * Delta;
+
+        DES_lengthScale = ftilda_d*l_RANS + (1.0 - ftilda_d) * l_LES;
+        lesSensor = 1.0 - ftilda_d;
+
+        break;
+      }
+      case SST_EDDES: {
+        /*--- DDES with the shear-layer-adapted subgrid length-scale of Shur et al. (An Enhanced Version of DES with
+         Rapid Transition from RANS to LES in Separated Flows, Flow Turbulence Combust 95, 2015), applied to the SST model
+         as in Guseva et al. (Flow Turbulence Combust 98, 2017) and Xiao et al. (Int. J. Heat Fluid Flow 85, 2020). ---*/
+
+        const su2double r_d = (eddyVisc + lamVisc) / rdDenom;
+        const su2double C_d1 = 20.0;
+        const su2double C_d2 = 3.0;
+
+        const su2double f_d = 1 - tanh(pow(C_d1 * r_d, C_d2));
+
+        if (LES_FilterWidth <= 0.0)
+          Delta = ShearLayerAdaptedLengthScale(geometry, iPoint, Vorticity, f_d < 0.99, slaWorkspace);
+
+        const su2double l_LES = C_DES * Delta;
+        /*--- = l_RANS - f_d max(0, l_RANS - l_LES), without the cancellation when l_RANS >> l_LES. ---*/
+        DES_lengthScale = (l_RANS <= l_LES) ? su2double(l_RANS) : su2double((1.0 - f_d)*l_RANS + f_d*l_LES);
+        if (l_RANS > l_LES) lesSensor = f_d;
 
         break;
       }
     }
 
-    nodes->SetDES_LengthScale(iPoint, lengthScale);
+    if (enforceLES) {
+      DES_lengthScale = C_DES * Delta;
+      lesSensor = 1.0;
+    }
+
+    nodes->SetDES_LengthScale(iPoint, max(DES_lengthScale, 1e-10));
     nodes->SetLES_Mode(iPoint, lesSensor);
-    nodes->SetDES_FilterWidth(iPoint, desFilterWidth);
-    nodes->SetF_DES(iPoint, distRANS/max(lengthScale, 1e-10));
+    nodes->SetDES_FilterWidth(iPoint, Delta);
 
   }
   END_SU2_OMP_FOR
@@ -1799,6 +1771,13 @@ void CTurbSSTSolver::BC_Inlet(CGeometry *geometry, CSolver **solver_container, C
 
       Inlet_Vars[0] = 3.0 / 2.0 * (VelMag2 * pow(Intensity, 2));
       Inlet_Vars[1] = Density_Inlet * Inlet_Vars[0] / (Laminar_Viscosity_Inlet * viscRatio);
+
+      if (config->GetSSTFreeStreamFromOptions()) {
+        const auto turbVars = config->GetSSTFreeStreamTurbVars(sqrt(VelMag2), Density_Inlet, Laminar_Viscosity_Inlet,
+                                                               viscRatio, true);
+        Inlet_Vars[0] = turbVars[0];
+        Inlet_Vars[1] = turbVars[1];
+      }
     }
     for (auto iVar = 0u; iVar < nVar; iVar++) ghostNodes->SetSolution(iVertex, iVar, Inlet_Vars[iVar]);
 
@@ -1935,15 +1914,21 @@ void CTurbSSTSolver::BC_Inlet_Turbo(CGeometry *geometry, CSolver **solver_contai
 
     su2double rho       = flowSolver->GetAverageDensity(val_marker, iSpan);
     su2double pressure  = flowSolver->GetAveragePressure(val_marker, iSpan);
-    su2double kine      = flowSolver->GetAverageKine(val_marker, iSpan);
 
     FluidModel->SetTDState_Prho(pressure, rho);
     su2double muLam = FluidModel->GetLaminarViscosity();
 
     su2double VelMag2 = GeometryToolbox::SquaredNorm(nDim, flowSolver->GetAverageTurboVelocity(val_marker, iSpan));
 
+    /*--- Imposed k from the intensity, omega from the imposed k and the viscosity ratio. ---*/
     su2double kine_b  = 3.0/2.0*(VelMag2*Intensity*Intensity);
-    su2double omega_b = rho*kine/(muLam*viscRatio);
+    su2double omega_b = rho*kine_b/(muLam*viscRatio);
+
+    if (config->GetSSTFreeStreamFromOptions()) {
+      const auto turbVars = config->GetSSTFreeStreamTurbVars(sqrt(VelMag2), rho, muLam, viscRatio, true);
+      kine_b = turbVars[0];
+      omega_b = turbVars[1];
+    }
 
     /*--- Sized for all nVar: the Langevin variables of stochastic backscatter (if any) are zero. ---*/
     su2double solution_j[MAXNVAR] = {0.0};

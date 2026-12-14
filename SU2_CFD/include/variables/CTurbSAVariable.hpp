@@ -39,15 +39,12 @@
 class CTurbSAVariable final : public CTurbVariable {
 
 private:
-  VectorType DES_LengthScale;
   VectorType DES_FilterWidth;
-  VectorType lesMode;
   VectorType MeanEddyViscosity;
   MatrixType stochSource;
   MatrixType stochSourceOld;
   MatrixType OU_Process;
   VectorType sbsInBox;
-  VectorType Vortex_Tilting;
   VectorType besselIntegral;
   MatrixType smoothMatrix;
   MatrixType smoothBetaVec;      /*!< \brief Non-orthogonal correction coefficients (packed per neighbor as 3 components) for the gradient-corrected Laplacian smoothing. */
@@ -79,19 +76,6 @@ public:
    * \brief Destructor of the class.
    */
   ~CTurbSAVariable() override = default;
-
-  /*!
-   * \brief Get the DES length scale
-   * \param[in] iPoint - Point index.
-   * \return Value of the DES length Scale.
-   */
-  inline su2double GetDES_LengthScale(unsigned long iPoint) const override { return DES_LengthScale(iPoint); }
-
-  /*!
-   * \brief Set the DES Length Scale.
-   * \param[in] iPoint - Point index.
-   */
-  inline void SetDES_LengthScale(unsigned long iPoint, su2double val_des_lengthscale) override { DES_LengthScale(iPoint) = val_des_lengthscale; }
 
   /*!
    * \brief Get the LES filter width implied by the selected Hybrid RANS/LES variant.
@@ -260,17 +244,6 @@ public:
   }
 
   /*!
-   * \brief Set the LES sensor.
-   */
-  inline void SetLES_Mode(unsigned long iPoint, su2double val_les_mode) override { lesMode(iPoint) = val_les_mode; }
-
-  /*!
-   * \brief Get the LES sensor.
-   * \return Value of the LES sensor.
-   */
-  inline su2double GetLES_Mode(unsigned long iPoint) const override { return lesMode(iPoint); }
-
-  /*!
    * \brief Mark the points where the Stochastic Backscatter Model is active.
    */
   inline void SetSBSInBox(unsigned long iPoint, su2double val_sbsInBox) override { sbsInBox(iPoint) = val_sbsInBox; }
@@ -280,20 +253,6 @@ public:
    * \return One if the Stochastic Backscatter Model is active.
    */
   inline su2double GetSBSInBox(unsigned long iPoint) const override { return sbsInBox(iPoint); }
-
-  /*!
-   * \brief Set the vortex tilting measure for computation of the EDDES length scale
-   * \param[in] iPoint - Point index.
-   */
-  void SetVortex_Tilting(unsigned long iPoint, CMatrixView<const su2double>,
-                         const su2double* Vorticity, su2double LaminarViscosity) override;
-
-  /*!
-   * \brief Get the vortex tilting measure for computation of the EDDES length scale
-   * \param[in] iPoint - Point index.
-   * \return Value of the DES length Scale
-   */
-  inline su2double GetVortex_Tilting(unsigned long iPoint) const override { return Vortex_Tilting(iPoint); }
 
   /*!
    * \brief Set the integral of the product of three Bessel functions appearing in Laplacian smoothing.

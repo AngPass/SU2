@@ -45,16 +45,12 @@ protected:
   VectorType F2;    /*!< \brief Menter blending function for blending of k-w and k-eps. */
   VectorType CDkw;  /*!< \brief Cross-diffusion. */
   SST_ParsedOptions sstParsedOptions;
-  VectorType DES_LengthScale;
   VectorType DES_FilterWidth;
-  VectorType F_DES;
   VectorType ModeledFraction;
   VectorType MeanTurbKE;
   VectorType RANS_TKE; /*!< \brief Turbulent kinetic energy read from an external reference RANS
                             restart file (SBS_RANS_CONSTRAINT), used as a measure of the total
                             kinetic energy. */
-  VectorType lesMode;
-  VectorType Vortex_Tilting;
   MatrixType stochSource;
   MatrixType stochSourceOld;
   MatrixType OU_Process;
@@ -94,19 +90,6 @@ public:
   ~CTurbSSTVariable() override = default;
 
   /*!
-   * \brief Get the DES length scale
-   * \param[in] iPoint - Point index.
-   * \return Value of the DES length Scale.
-   */
-  inline su2double GetDES_LengthScale(unsigned long iPoint) const override { return DES_LengthScale(iPoint); }
-
-  /*!
-   * \brief Set the DES Length Scale.
-   * \param[in] iPoint - Point index.
-   */
-  inline void SetDES_LengthScale(unsigned long iPoint, su2double val_des_lengthscale) override { DES_LengthScale(iPoint) = val_des_lengthscale; }
-
-  /*!
    * \brief Get the LES filter width implied by the selected Hybrid RANS/LES variant.
    * \param[in] iPoint - Point index.
    * \return Value of the LES filter width.
@@ -118,19 +101,6 @@ public:
    * \param[in] iPoint - Point index.
    */
   inline void SetDES_FilterWidth(unsigned long iPoint, su2double val_des_filterwidth) override { DES_FilterWidth(iPoint) = val_des_filterwidth; }
-
-  /*!
-   * \brief Get the ratio of the RANS lengthscale to the Hybrid RANS/LES lengthscale.
-   * \param[in] iPoint - Point index.
-   * \return Value of the ratio of the RANS lengthscale to the Hybrid RANS/LES lengthscale.
-   */
-  inline su2double GetF_DES(unsigned long iPoint) const override { return F_DES(iPoint); }
-
-  /*!
-   * \brief Set the ratio of the RANS lengthscale to the Hybrid RANS/LES lengthscale.
-   * \param[in] iPoint - Point index.
-   */
-  inline void SetF_DES(unsigned long iPoint, su2double val_F_DES) override { F_DES(iPoint) = val_F_DES; }
 
   /*!
    * \brief Get the fraction of turbulent kinetic energy that is modeled (as opposed to resolved).
@@ -309,17 +279,6 @@ public:
   inline void SetOU_Process(unsigned long iPoint, unsigned short iDim, su2double val_OU) override { OU_Process(iPoint, iDim) = val_OU; }
 
   /*!
-   * \brief Set the LES sensor.
-   */
-  inline void SetLES_Mode(unsigned long iPoint, su2double val_les_mode) override { lesMode(iPoint) = val_les_mode; }
-
-  /*!
-   * \brief Get the LES sensor.
-   * \return Value of the LES sensor.
-   */
-  inline su2double GetLES_Mode(unsigned long iPoint) const override { return lesMode(iPoint); }
-
-  /*!
    * \brief Mark the points where the Stochastic Backscatter Model is active.
    */
   inline void SetSBSInBox(unsigned long iPoint, su2double val_sbsInBox) override { sbsInBox(iPoint) = val_sbsInBox; }
@@ -329,20 +288,6 @@ public:
    * \return One if the Stochastic Backscatter Model is active.
    */
   inline su2double GetSBSInBox(unsigned long iPoint) const override { return sbsInBox(iPoint); }
-
-  /*!
-   * \brief Set the vortex tilting measure for computation of the EDDES length scale
-   * \param[in] iPoint - Point index.
-   */
-  void SetVortex_Tilting(unsigned long iPoint, CMatrixView<const su2double>,
-                         const su2double* Vorticity, su2double LaminarViscosity) override;
-
-  /*!
-   * \brief Get the vortex tilting measure for computation of the EDDES length scale
-   * \param[in] iPoint - Point index.
-   * \return Value of the DES length Scale
-   */
-  inline su2double GetVortex_Tilting(unsigned long iPoint) const override { return Vortex_Tilting(iPoint); }
 
   /*!
    * \brief Set the integral of the product of three Bessel functions appearing in Laplacian smoothing.
