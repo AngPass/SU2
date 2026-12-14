@@ -4485,9 +4485,22 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (SBSParam.tkeStrain || SBSParam.useMeanTurb || SBSParam.filterStresses)
       SU2_MPI::Error("SBS_TKE_STRAIN, SBS_USE_MEAN_TURB and FILTER_STRESSES are not available with "
                      "SOLVER= LES / INC_LES.", CURRENT_FUNCTION);
-    if (Comp_LES && UseVectorization)
-      SU2_MPI::Error("STOCHASTIC_BACKSCATTER with SOLVER= LES is not available with USE_VECTORIZATION= YES "
-                     "(the vectorized viscous fluxes do not include the stochastic stress).", CURRENT_FUNCTION);
+  }
+
+  /*--- The SIMD edge fluxes (centered schemes, ROE/MSW with ideal gas) lack the stochastic and filtered stresses. ---*/
+  {
+    const bool compViscous = (Kind_Solver == MAIN_SOLVER::NAVIER_STOKES || Kind_Solver == MAIN_SOLVER::RANS);
+    const bool idealGas = (Kind_FluidModel == STANDARD_AIR || Kind_FluidModel == IDEAL_GAS);
+    const bool simdFluxes = compViscous &&
+        (Kind_ConvNumScheme_Flow == SPACE_CENTERED ||
+         (Kind_ConvNumScheme_Flow == SPACE_UPWIND && idealGas && !Low_Mach_Corr &&
+          (Kind_Upwind_Flow == UPWIND::ROE || Kind_Upwind_Flow == UPWIND::MSW)));
+    const bool filtered = SBSParam.filterStresses && Kind_HybridRANSLES != NO_HYBRIDRANSLES;
+    if (simdFluxes && (SBSParam.StochasticBackscatter || filtered))
+      SU2_MPI::Error("STOCHASTIC_BACKSCATTER and FILTER_STRESSES in the compressible solver are not available with "
+                     "centered schemes, or ROE / MSW with an ideal gas (their vectorized viscous fluxes do not "
+                     "include the stochastic and filtered stresses): use another upwind scheme (e.g. SLAU, AUSM).",
+                     CURRENT_FUNCTION);
   }
 
   if (SBSParam.StochasticBackscatter && !les_fvm) {
