@@ -89,6 +89,20 @@ protected:
 
   const CVariable* turbVars;
 
+  /*--- Stochastic Backscatter Model and FILTER_STRESSES, as in CAvgGrad_Base. ---*/
+  const bool lesFVM;        /*!< \brief SOLVER= LES: stochastic variables stored by the flow solver, k = 1. */
+  const bool stochStress;   /*!< \brief Add the stochastic stress. */
+  const bool filterStress;  /*!< \brief Subtract the filtered (mean strain) part of the eddy viscosity stress. */
+  const bool hybridSST;
+  const bool useMeanTurb;
+  const bool tkeStrain;
+  const bool dampStochTerm;
+  const bool dampTimeFiltering;
+  const bool modeledFraction; /*!< \brief Modeled fraction stored by the SST solver. */
+  const unsigned short stochSourceType;
+  const su2double sbsCmag;
+  const su2double constDES;
+
   /*!
    * \brief Constructor, initialize constants and booleans.
    */
@@ -107,7 +121,139 @@ protected:
     uq_eigval_comp(config.GetEig_Val_Comp()),
     uq_delta_b(config.GetUQ_Delta_B()),
     uq_urlx(config.GetUQ_URLX()),
-    turbVars(turbVars_) {
+    turbVars(turbVars_),
+    lesFVM(config.GetLES_FVM()),
+    stochStress(config.GetSBSParam().StochasticBackscatter &&
+                (config.GetLES_FVM() || config.GetKind_HybridRANSLES() != NO_HYBRIDRANSLES)),
+    filterStress(config.GetSBSParam().filterStresses && config.GetKind_HybridRANSLES() != NO_HYBRIDRANSLES),
+    hybridSST(IsHybridRANSLES_SST(config.GetKind_HybridRANSLES())),
+    useMeanTurb(config.GetSBSParam().useMeanTurb),
+    tkeStrain(config.GetSBSParam().tkeStrain),
+    dampStochTerm(config.GetSBSParam().dampStochTerm),
+    dampTimeFiltering(config.GetSBSParam().dampTimeFiltering),
+    modeledFraction(hybridSST && config.GetSBSParam().StochasticBackscatter && !config.GetLES_FVM() &&
+                    (config.GetSBSParam().dampTimeFiltering || config.GetSBSParam().dampStochTerm)),
+    stochSourceType(config.GetSBSParam().stochSourceType),
+    sbsCmag(config.GetSBSParam().SBS_Cmag),
+    constDES(config.GetConst_DES()) {
+  }
+
+  /*!
+   * \brief Gather a nodal value through a per-point accessor.
+   */
+  template<class F>
+  FORCEINLINE static Double gatherPoint(const Int& iPoint, const F& get) {
+    Double val;
+    for (size_t k = 0; k < Double::Size; ++k) val[k] = get(iPoint[k]);
+    return val;
+  }
+
+  /*!
+   * \brief Modeled fraction at a point (1 if not stored).
+   */
+  FORCEINLINE su2double getModeledFraction(unsigned long iPoint) const {
+    return modeledFraction ? turbVars->GetModeledFraction(iPoint) : su2double(1.0);
+  }
+
+  /*!
+   * \brief Stochastic variable iDim at a point (CFVMFlowSolverBase::Viscous_Residual_impl).
+   */
+  FORCEINLINE su2double getStochVar(unsigned long iPoint, unsigned short iDim, const CNSVariable& solution) const {
+    if (lesFVM) return solution.GetLangevinSourceTerms(iPoint, iDim);
+    switch (stochSourceType) {
+      case LANGEVIN: return turbVars->GetSolution(iPoint, (hybridSST ? 2 : 1) + iDim);
+      case ORNSTEIN_UHLENBECK: return turbVars->GetOU_Process(iPoint, iDim);
+      default: return turbVars->GetLangevinSourceTerms(iPoint, iDim);
+    }
+  }
+
+  /*!
+   * \brief Modeled k weighted by the LES sensor at a point (CAvgGrad_Base::SetStochSourceMom).
+   */
+  FORCEINLINE su2double getStochTke(unsigned long iPoint, const CNSVariable& solution) const {
+    if (lesFVM) return 1.0;
+    const su2double lesMode = solution.GetLES_Mode(iPoint);
+    if (hybridSST) {
+      return lesMode * (useMeanTurb ? turbVars->GetMeanTurbKinEnergy(iPoint) : turbVars->GetSolution(iPoint, 0));
+    }
+    const su2double nuT = useMeanTurb ? turbVars->GetMeanEddyViscosity(iPoint)
+                                      : solution.GetEddyViscosity(iPoint) / solution.GetDensity(iPoint);
+    if (tkeStrain) {
+      su2double meanStrain[6];
+      for (unsigned short iVar = 0; iVar < 6; iVar++) meanStrain[iVar] = solution.GetMeanStrainRate(iPoint, iVar);
+      return lesMode * nuT * CNumerics::MeanStrainMag(meanStrain);
+    }
+    /*--- Bounded: the filter width is still zero before the first turbulence preprocessing. ---*/
+    const su2double length = constDES * turbVars->GetDES_FilterWidth(iPoint);
+    return lesMode * pow(nuT / (length > EPS ? length : su2double(EPS)), 2);
+  }
+
+  /*!
+   * \brief Subtract mu_t times the LES-sensor-weighted mean strain rate from tau (FILTER_STRESSES).
+   */
+  template<class PrimVarType>
+  FORCEINLINE void addFilteredStress(const Int& iPoint, const Int& jPoint, const PrimVarType& avgV,
+                                     const CNSVariable& solution, MatrixDbl<nDim>& tau) const {
+    /*--- Packed as (xx,yy,zz,xy,xz,yz). ---*/
+    constexpr unsigned short packed[3][3] = {{0,3,4},{3,1,5},{4,5,2}};
+
+    const auto lesMode = [&](unsigned long iP) { return solution.GetLES_Mode(iP); };
+    const Double lesMode_i = gatherPoint(iPoint, lesMode);
+    const Double lesMode_j = gatherPoint(jPoint, lesMode);
+
+    Double scale = avgV.eddyVisc();
+    if (dampTimeFiltering) {
+      const auto mf = [&](unsigned long iP) { return getModeledFraction(iP); };
+      scale *= 0.5 * (gatherPoint(iPoint, mf) + gatherPoint(jPoint, mf));
+    }
+
+    for (size_t iDim = 0; iDim < nDim; ++iDim) {
+      for (size_t jDim = 0; jDim < nDim; ++jDim) {
+        const auto strain = [&](unsigned long iP) { return solution.GetMeanStrainRate(iP, packed[iDim][jDim]); };
+        const Double meanStrain = 0.5 * (lesMode_i * gatherPoint(iPoint, strain) + lesMode_j * gatherPoint(jPoint, strain));
+        tau(iDim,jDim) -= scale * meanStrain;
+      }
+    }
+  }
+
+  /*!
+   * \brief Add the momentum and energy fluxes of the (antisymmetric) stochastic stress.
+   * \note Not added to tau: viscousFlux assumes a symmetric tensor. Same convention as CAvgGrad_Base,
+   *       momentum flux sum_j S(j,i) n_j and energy flux sum_j n_j sum_i S(j,i) u_i.
+   */
+  template<class PrimVarType, size_t nVar>
+  FORCEINLINE void addStochasticFlux(const Int& iPoint, const Int& jPoint, const PrimVarType& avgV,
+                                     const CNSVariable& solution, const VectorDbl<nDim>& unitNormal,
+                                     VectorDbl<nVar>& viscFlux) const {
+    /*--- As the classic numerics: 3 components with SOLVER= LES, nDim with hybrid RANS/LES. ---*/
+    const unsigned short nStoch = lesFVM ? 3 : nDim;
+    Double psi[3] = {0.0, 0.0, 0.0};
+    for (unsigned short iDim = 0; iDim < nStoch; ++iDim) {
+      const auto var = [&](unsigned long iP) { return getStochVar(iP, iDim, solution); };
+      psi[iDim] = 0.5 * (gatherPoint(iPoint, var) + gatherPoint(jPoint, var));
+    }
+
+    const auto tke = [&](unsigned long iP) { return getStochTke(iP, solution); };
+    Double coeff = sbsCmag * 0.5 * avgV.density() * (gatherPoint(iPoint, tke) + gatherPoint(jPoint, tke));
+    if (dampStochTerm) {
+      const auto mf = [&](unsigned long iP) { return getModeledFraction(iP); };
+      coeff *= 0.5 * (gatherPoint(iPoint, mf) + gatherPoint(jPoint, mf));
+    }
+
+    Double S[3][3];
+    S[0][0] = S[1][1] = S[2][2] = 0.0;
+    S[0][1] = coeff * psi[2];  S[1][0] = -S[0][1];
+    S[0][2] = -coeff * psi[1]; S[2][0] = -S[0][2];
+    S[1][2] = coeff * psi[0];  S[2][1] = -S[1][2];
+
+    for (size_t jDim = 0; jDim < nDim; ++jDim) {
+      Double work = 0.0;
+      for (size_t iDim = 0; iDim < nDim; ++iDim) {
+        viscFlux(iDim+1) += S[jDim][iDim] * unitNormal(jDim);
+        work += S[jDim][iDim] * avgV.velocity(iDim);
+      }
+      viscFlux(nDim+1) += work * unitNormal(jDim);
+    }
   }
 
   /*!
@@ -154,6 +300,7 @@ protected:
 
     const Double eddyVisc = uq? Double(0.0) : avgV.eddyVisc();
     auto tau = stressTensor(avgV.laminarVisc() + eddyVisc, avgGrad);
+    if(filterStress) addFilteredStress(iPoint, jPoint, avgV, solution, tau);
     if(useSA_QCR) addQCR(avgGrad, tau, eddyVisc / (avgV.laminarVisc() + eddyVisc));
     if(uq) {
       Double turb_ke = 0.5*(gatherVariables(iPoint, turbVars->GetSolution()) +
@@ -181,6 +328,7 @@ protected:
     /*--- Projected flux. ---*/
 
     auto viscFlux = viscousFlux<nVar>(avgV, tau, heatFlux, unitNormal);
+    if(stochStress) addStochasticFlux(iPoint, jPoint, avgV, solution, unitNormal, viscFlux);
     for (size_t iVar = 0; iVar < nVar; ++iVar) {
       viscFlux(iVar) *= area;
       flux(iVar) -= viscFlux(iVar);
