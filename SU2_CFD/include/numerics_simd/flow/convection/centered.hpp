@@ -420,13 +420,15 @@ public:
 
     const Double mdot = 0.5 * (V.i.density()*projVelL + V.j.density()*projVelR);
     const Double intEnergy = V.i.speedSound() * V.j.speedSound() / (gamma*(gamma-1));
+    /*--- SST: rho*E contains rho*k, convected by the mass flux (not extrapolated). ---*/
+    const Double avgTke = 0.5 * (gatherTke(iPoint, this->tkeVars) + gatherTke(jPoint, this->tkeVars));
 
     VectorDbl<nVar> flux;
     flux(0) = mdot;
     for (size_t iDim = 0; iDim < nDim; ++iDim) {
       flux(iDim+1) = mdot * 0.5*(qL(iDim)+qR(iDim)) + 0.5*(pL+pR) * normal(iDim);
     }
-    flux(nDim+1) = mdot * (0.5*velLdotR + intEnergy) + 0.5*(projVelL*pR + projVelR*pL);
+    flux(nDim+1) = mdot * (0.5*velLdotR + intEnergy + avgTke) + 0.5*(projVelL*pR + projVelR*pL);
 
     return flux;
   }
@@ -531,7 +533,10 @@ private:
     for (size_t k = 0; k < Double::Size; ++k) any |= (active[k] > 0.0);
     if (!any) return;
 
-    const auto roeAvg = roeAveragedVariables(gamma, V, unitNormal);
+    /*--- SST: H contains k, exclude it from the speed of sound. ---*/
+    const Double tke_i = gatherTke(iPoint, this->tkeVars);
+    const Double tke_j = gatherTke(jPoint, this->tkeVars);
+    const auto roeAvg = roeAveragedVariables(gamma, V, unitNormal, tke_i, tke_j);
 
     /*--- Grid velocity (normal component), recovered from the projected velocity. ---*/
     const Double projGridVel = dot(avgV.velocity(), unitNormal) - projVel / area;
@@ -546,15 +551,19 @@ private:
     for (size_t iVar = 0; iVar < nVar; ++iVar) lambda(iVar) = fmax(abs(lambda(iVar)), lambdaMin);
 
     const auto pMat = pMatrix(gamma, roeAvg.density, roeAvg.velocity,
-                              roeAvg.projVel, roeAvg.speedSound, unitNormal);
+                              roeAvg.projVel, roeAvg.speedSound, unitNormal, roeAvg.tke);
     const auto pMatInv = pMatrixInv(gamma, roeAvg.density, roeAvg.velocity,
-                                    roeAvg.projVel, roeAvg.speedSound, unitNormal);
+                                    roeAvg.projVel, roeAvg.speedSound, unitNormal, roeAvg.tke);
 
     /*--- Conservative differences (the diffU of the base uses rho*H for energy). ---*/
     const auto U_i = compressibleConservatives(V.i);
     const auto U_j = compressibleConservatives(V.j);
     VectorDbl<nVar> deltaU;
     for (size_t iVar = 0; iVar < nVar; ++iVar) deltaU(iVar) = U_j.all(iVar) - U_i.all(iVar);
+
+    /*--- SST: the jump of k in rho*E is not acoustic, advect it with the contact wave (as in Roe). ---*/
+    const Double rhoDeltaTke = roeAvg.density * (tke_j - tke_i);
+    deltaU(nVar-1) -= rhoDeltaTke;
 
     const Double scale = 0.5 * area * active;
 
@@ -572,6 +581,7 @@ private:
         }
       }
     }
+    flux(nVar-1) -= scale * lambda(0) * rhoDeltaTke;
   }
 
 public:
@@ -592,8 +602,8 @@ public:
    * \brief KEEP central flux, Eq. 18 of the reference.
    */
   template<class PrimVarType, class ConsVarType>
-  FORCEINLINE VectorDbl<nVar> centralFlux(const Int&,
-                                          const Int&,
+  FORCEINLINE VectorDbl<nVar> centralFlux(const Int& iPoint,
+                                          const Int& jPoint,
                                           const CPair<PrimVarType>& V,
                                           const PrimVarType&,
                                           const ConsVarType&,
@@ -622,7 +632,10 @@ public:
     const Double intEnergy = 0.5 * (V.i.pressure()/V.i.density() + V.j.pressure()/V.j.density()) / (gamma-1);
     const Double pressDiff = 0.5 * (projVel_i*V.j.pressure() + projVel_j*V.i.pressure());
 
-    flux(nDim+1) = mdot * (kinEnergy + intEnergy) + pressDiff;
+    /*--- SST: rho*E contains rho*k, convected as C <k>. ---*/
+    const Double avgTke = 0.5 * (gatherTke(iPoint, this->tkeVars) + gatherTke(jPoint, this->tkeVars));
+
+    flux(nDim+1) = mdot * (kinEnergy + intEnergy + avgTke) + pressDiff;
 
     return flux;
   }
