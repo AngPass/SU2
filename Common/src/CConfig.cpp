@@ -4504,6 +4504,10 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (!Time_Domain)
       SU2_MPI::Error("Stochastic Backscatter requires an unsteady simulation (TIME_DOMAIN= YES).", CURRENT_FUNCTION);
 
+    /*--- In 2D the stress uses only nDim stochastic components (none acts on the momentum), the k sink all 3. ---*/
+    if (val_nDim < 3)
+      SU2_MPI::Error("Stochastic Backscatter is available in 3D only.", CURRENT_FUNCTION);
+
     if (DiscreteAdjoint || ContinuousAdjoint)
       SU2_MPI::Error("Stochastic Backscatter is not available for adjoint problems.", CURRENT_FUNCTION);
 
