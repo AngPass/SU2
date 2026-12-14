@@ -2368,8 +2368,10 @@ void CEulerSolver::Source_Residual(CGeometry *geometry, CSolver **solver_contain
 
   /*--- Stochastic backscatter (hybrid RANS/LES): energy taken from the modeled k returned to E. ---*/
 
+  /*--- Not with SST: k is part of rho*E, so the k <-> resolved KE exchange is already internal to E. ---*/
   const auto& sbs = config->GetSBSParam();
   if (sbs.StochasticBackscatter && sbs.stochSourceTurb && config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES &&
+      config->GetKind_Turb_Model() != TURB_MODEL::SST &&
       iMesh == MESH_0 && solver_container[TURB_SOL] != nullptr) {
     BackscatterEnergySource(geometry, solver_container, config);
   }
