@@ -799,8 +799,8 @@ void CTurbSSTSolver::SetDES_LengthScale(CSolver **solver, CGeometry *geometry, C
 
   auto* flowNodes = su2staticcast_p<CFlowVariable*>(solver[FLOW_SOL]->GetNodes());
 
-  const su2double C_DES1 = config->GetConst_DES_1();
-  const su2double C_DES2 = config->GetConst_DES_2();
+  const su2double C_DES1 = 0.78;
+  const su2double C_DES2 = 0.61;
   const su2double LES_FilterWidth = config->GetLES_FilterWidth();
   const bool enforceLES = config->GetEnforceLES();
 
@@ -849,15 +849,6 @@ void CTurbSSTSolver::SetDES_LengthScale(CSolver **solver, CGeometry *geometry, C
     su2double lesSensor = 0.0;
 
     switch(kind_hybridRANSLES){
-      case SST_DES: {
-        /*--- DES97, SST counterpart of SA_DES (Strelets 2001). ---*/
-
-        const su2double l_LES = C_DES * Delta;
-        DES_lengthScale = min(l_RANS, l_LES);
-        if (l_RANS > l_LES) lesSensor = 1.0;
-
-        break;
-      }
       /*--- SST DDES and IDDES follow Gritskevich et al. (DOI:10.1007/s10494-011-9378-4). ---*/
       case SST_DDES: {
 
@@ -869,36 +860,6 @@ void CTurbSSTSolver::SetDES_LengthScale(CSolver **solver, CGeometry *geometry, C
 
         const su2double l_LES = C_DES * Delta;
 
-        /*--- = l_RANS - f_d max(0, l_RANS - l_LES), without the cancellation when l_RANS >> l_LES. ---*/
-        DES_lengthScale = (l_RANS <= l_LES) ? su2double(l_RANS) : su2double((1.0 - f_d)*l_RANS + f_d*l_LES);
-        if (l_RANS > l_LES) lesSensor = f_d;
-
-        break;
-      }
-      case SST_ZDES: {
-        /*--- DDES with the vorticity-based subgrid length-scale of Deck (Theor. Comput. Fluid Dyn. 26, 2012). ---*/
-
-        const su2double r_d = (eddyVisc + lamVisc) / rdDenom;
-        const su2double f_d = 1 - tanh(pow(20.0 * r_d, 3.0));
-
-        /*--- The vorticity-based filter width is undefined without vorticity, and only used in the LES region. ---*/
-        const su2double omegaNorm = GeometryToolbox::Norm(3, Vorticity);
-        if (LES_FilterWidth <= 0.0 && f_d >= 0.99 && omegaNorm > EPS) {
-          const auto coord_i = geometry->nodes->GetCoord(iPoint);
-          su2double delta[MAXNDIM] = {}, ratioOmega[MAXNDIM] = {};
-          for (const auto jPoint : geometry->nodes->GetPoints(iPoint)) {
-            const auto coord_j = geometry->nodes->GetCoord(jPoint);
-            for (auto iDim = 0u; iDim < nDim; iDim++)
-              delta[iDim] = max(delta[iDim], fabs(coord_j[iDim] - coord_i[iDim]));
-          }
-          for (auto iDim = 0u; iDim < 3; iDim++) ratioOmega[iDim] = Vorticity[iDim]/omegaNorm;
-
-          Delta = sqrt(pow(ratioOmega[0], 2)*delta[1]*delta[2] +
-                       pow(ratioOmega[1], 2)*delta[0]*delta[2] +
-                       pow(ratioOmega[2], 2)*delta[0]*delta[1]);
-        }
-
-        const su2double l_LES = C_DES * Delta;
         /*--- = l_RANS - f_d max(0, l_RANS - l_LES), without the cancellation when l_RANS >> l_LES. ---*/
         DES_lengthScale = (l_RANS <= l_LES) ? su2double(l_RANS) : su2double((1.0 - f_d)*l_RANS + f_d*l_LES);
         if (l_RANS > l_LES) lesSensor = f_d;

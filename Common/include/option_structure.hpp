@@ -1736,9 +1736,7 @@ enum ENUM_HYBRIDRANSLES {
   SST_DDES         = 5,  /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES): DDES). */
   SST_IDDES        = 6,  /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES): Improved DDES). */
   SST_SIDDES       = 7,  /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES): Simplified Improved DDES). */
-  SST_EDDES        = 8,  /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES): Enhanced (SLA) DDES). */
-  SST_DES          = 9,  /*!< \brief Kind of Hybrid RANS/LES (SST - Detached Eddy Simulation (DES97)). */
-  SST_ZDES         = 10  /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES) with Vorticity based SGS like Zonal DES). */
+  SST_EDDES        = 8   /*!< \brief Kind of Hybrid RANS/LES (SST - Delayed DES (DDES): Enhanced (SLA) DDES). */
 };
 static const MapType<std::string, ENUM_HYBRIDRANSLES> HybridRANSLES_Map = {
   MakePair("NONE", NO_HYBRIDRANSLES)
@@ -1750,8 +1748,6 @@ static const MapType<std::string, ENUM_HYBRIDRANSLES> HybridRANSLES_Map = {
   MakePair("SST_IDDES", SST_IDDES)
   MakePair("SST_SIDDES", SST_SIDDES)
   MakePair("SST_EDDES", SST_EDDES)
-  MakePair("SST_DES", SST_DES)
-  MakePair("SST_ZDES", SST_ZDES)
 };
 
 /*!

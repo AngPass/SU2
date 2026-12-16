@@ -1129,8 +1129,6 @@ private:
   bool DiscreteAdjoint,                /*!< \brief AD-based discrete adjoint mode. */
   DiscreteAdjointDebug;                /*!< \brief Discrete adjoint debug mode using tags. */
   su2double Const_DES;                 /*!< \brief Detached Eddy Simulation Constant. */
-  su2double Const_DES_1;               /*!< \brief First Detached Eddy Simulation constant for SST model. */
-  su2double Const_DES_2;               /*!< \brief Second Detached Eddy Simulation constant for SST model. */
   WINDOW_FUNCTION Kind_WindowFct;      /*!< \brief Type of window (weight) function for objective functional. */
   unsigned short Kind_HybridRANSLES;   /*!< \brief Kind of Hybrid RANS/LES. */
   unsigned short Kind_RoeLowDiss;      /*!< \brief Kind of Roe scheme with low dissipation for unsteady flows. */
@@ -9923,18 +9921,6 @@ public:
    * \return Value of DES constant.
    */
   su2double GetConst_DES(void) const { return Const_DES; }
-
-  /*!
-   * \brief Get the first DES Constant for SST model.
-   * \return Value of DES constant.
-   */
-  su2double GetConst_DES_1(void) const { return Const_DES_1; }
-
-  /*!
-   * \brief Get the second DES Constant for SST model.
-   * \return Value of DES constant.
-   */
-  su2double GetConst_DES_2(void) const { return Const_DES_2; }
 
   /*!
    * \brief Get the type of tape that will be checked in a tape debug run.

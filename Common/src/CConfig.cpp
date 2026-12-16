@@ -3141,12 +3141,6 @@ void CConfig::SetConfig_Options() {
   /* DESCRIPTION: DES Constant of the SA hybrid models. The SST hybrid models blend their own constants with F1. */
   addDoubleOption("DES_CONST", Const_DES, 0.65);
 
-  /* DESCRIPTION: First DES Constant for SST model */
-  addDoubleOption("DES_CONST_1", Const_DES_1, 0.78);
-
-  /* DESCRIPTION: Second DES Constant for SST model */
-  addDoubleOption("DES_CONST_2", Const_DES_2, 0.61);
-
   /* DESCRIPTION: SBS lengthscale coefficient */
   addDoubleOption("SBS_LENGTHSCALE_COEFF", SBSParam.SBS_Cdelta, 0.02);
 
@@ -4395,10 +4389,10 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
             "(HYBRID_RANSLES). The intermittency also scales the turbulence destruction in the LES region." << endl;
   }
 
-  /*--- The SST hybrid models use C_DES = DES_CONST_1 F1 + DES_CONST_2 (1 - F1) (Gritskevich et al. 2012). ---*/
+  /*--- The SST hybrid models use C_DES = 0.78 F1 + 0.61 (1 - F1) (Gritskevich et al. 2012). ---*/
   if (hybridSST && OptionIsSet("DES_CONST") && rank == MASTER_NODE) {
     cout << "WARNING: DES_CONST is ignored by SST hybrid RANS/LES models, which use "
-            "C_DES = DES_CONST_1 F1 + DES_CONST_2 (1 - F1)." << endl;
+            "C_DES = 0.78 F1 + 0.61 (1 - F1)." << endl;
   }
 
   if (Time_Domain){
@@ -4493,9 +4487,8 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
                      CURRENT_FUNCTION);
 
     /*--- The smoothing matrix needs a solution-independent filter width (no ZDES/EDDES/IDDES). ---*/
-    if (Kind_HybridRANSLES != SA_DES && Kind_HybridRANSLES != SA_DDES &&
-        Kind_HybridRANSLES != SST_DES && Kind_HybridRANSLES != SST_DDES)
-      SU2_MPI::Error("Stochastic Backscatter is only available with HYBRID_RANSLES= SA_DES, SA_DDES, SST_DES or SST_DDES.",
+    if (Kind_HybridRANSLES != SA_DES && Kind_HybridRANSLES != SA_DDES && Kind_HybridRANSLES != SST_DDES)
+      SU2_MPI::Error("Stochastic Backscatter is only available with HYBRID_RANSLES= SA_DES, SA_DDES or SST_DDES.",
                      CURRENT_FUNCTION);
   }
 
@@ -7424,11 +7417,9 @@ void CConfig::SetOutput(SU2_COMPONENT val_software, unsigned short val_izone) {
         cout << "Hybrid RANS/LES: ";
         switch (Kind_HybridRANSLES) {
           case NO_HYBRIDRANSLES: cout << "No Hybrid RANS/LES" << endl; break;
-          case SA_DES:
-          case SST_DES:        cout << "Detached Eddy Simulation (DES97) " << endl; break;
+          case SA_DES:         cout << "Detached Eddy Simulation (DES97) " << endl; break;
           case SA_DDES:        cout << "Delayed Detached Eddy Simulation (DDES) with Standard SGS" << endl; break;
-          case SST_ZDES:
-          case SA_ZDES:        cout << "Delayed Detached Eddy Simulation (DDES) with Vorticity-based SGS" << endl; break;
+          case SA_ZDES:       cout << "Delayed Detached Eddy Simulation (DDES) with Vorticity-based SGS" << endl; break;
           case SA_EDDES:       cout << "Delayed Detached Eddy Simulation (DDES) with Shear-layer Adapted SGS" << endl; break;
           case SST_DDES:       cout << "Delayed Detached Eddy Simulation (DDES)" << endl; break;
           case SST_IDDES:      cout << "Improved Delayed Detached Eddy Simulation (IDDES)" << endl; break;
@@ -7438,7 +7429,7 @@ void CConfig::SetOutput(SU2_COMPONENT val_software, unsigned short val_izone) {
         if (Kind_HybridRANSLES != NO_HYBRIDRANSLES) {
           if (LES_FilterWidth > 0.0) cout << "User-specified LES filter width: " << LES_FilterWidth << endl;
           if (IsHybridSST())
-            cout << "DES constant blended with F1: C_DES = " << Const_DES_1 << " F1 + " << Const_DES_2 << " (1 - F1)." << endl;
+            cout << "DES constant blended with F1: C_DES = 0.78 F1 + 0.61 (1 - F1)." << endl;
           else
             cout << "DES constant: " << Const_DES << endl;
           if (SBSParam.filterStresses) {
@@ -7489,7 +7480,7 @@ void CConfig::SetOutput(SU2_COMPONENT val_software, unsigned short val_izone) {
               cout << "|  Z: " << setw(10) << fixed << setprecision(4) << SBSParam.StochBackscatterBoxBounds[4] << " , "
                               << setw(10) << fixed << setprecision(4) << SBSParam.StochBackscatterBoxBounds[5] << endl;
             }
-            if (Kind_HybridRANSLES != SA_DES && Kind_HybridRANSLES != SST_DES)
+            if (Kind_HybridRANSLES != SA_DES)
               cout << "| Stochastic source terms weighted by the LES sensor (shielding function)." << endl;
           } else {
             cout << "OFF" << endl;
