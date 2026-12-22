@@ -3164,7 +3164,7 @@ void CConfig::SetConfig_Options() {
 
   /* DESCRIPTION: SBS timescale coefficient */
   addDoubleOption("SBS_TIMESCALE_COEFF", SBSParam.SBS_Ctau, 0.05);
-  /* DESCRIPTION: Upper bound of the LES time scale of the Langevin equations, in units of Delta/|u| (0 = no bound) */
+  /* DESCRIPTION: Upper bound of the LES time scale of the Langevin equations, in units of Delta/|u| (0 = no bound, 1 by default with SST) */
   addDoubleOption("SBS_TIMESCALE_CONV_MAX", SBSParam.SBS_TauConvMax, 0.0);
 
   /* DESCRIPTION: SBS intensity coefficient */
@@ -4533,6 +4533,13 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
 
     if (SBSParam.SBS_Ctau <= 0.0)
       SU2_MPI::Error("Backscatter timescale coefficient (SBS_TIMESCALE_COEFF) must be positive.", CURRENT_FUNCTION);
+
+    /*--- SST default: t_LES bounded by the time to cross one cell. ---*/
+    if (!OptionIsSet("SBS_TIMESCALE_CONV_MAX") && Kind_Turb_Model == TURB_MODEL::SST && !les_fvm)
+      SBSParam.SBS_TauConvMax = 1.0;
+
+    if (SBSParam.SBS_TauConvMax < 0.0)
+      SU2_MPI::Error("Backscatter convective timescale bound (SBS_TIMESCALE_CONV_MAX) must be non-negative.", CURRENT_FUNCTION);
 
     if (SBSParam.SBS_Kappa4 < 0.0)
       SU2_MPI::Error("Langevin artificial dissipation coefficient (SBS_KAPPA_4TH) must be non-negative.", CURRENT_FUNCTION);
