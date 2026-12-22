@@ -142,7 +142,8 @@ class CSourceBase_TurbSA : public CNumerics {
       corrFac = sqrt(1.0+0.5*tRat);
     }
     
-    su2double scaleFactor = lesMode_i * 1.0/tBlended * sqrt(2.0/tRat) * corrFac;
+    /*--- Unit variance, the LES sensor weights only the stress and the turbulence source. ---*/
+    su2double scaleFactor = 1.0/tBlended * sqrt(2.0/tRat) * corrFac;
 
     for (unsigned short iVar = 1; iVar < nVar; iVar++) {
       Residual[iVar] = scaleFactor * stochSource[iVar-1] - 1.0/tBlended * ScalarVar_i[iVar];
@@ -869,13 +870,18 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
    * \brief Include source-term residuals for Langevin equations (Stochastic Backscatter Model) 
    */
   inline void ResidualStochEquations(bool meanTke, su2double timeStep, const su2double ct, su2double delta,
-                                     TIME_MARCHING time_marching) {
+                                     TIME_MARCHING time_marching, su2double tauConvMax = 0.0) {
 
     su2double k = (meanTke) ? max(avg_turb_ke_i, 1e-10) : max(ScalarVar_i[0], 1e-10);
     const su2double omega = max(ScalarVar_i[1], 1e-10);
 
     su2double tRANS = min(1.0/(beta_star*omega), 10.0*timeStep);
     su2double tLES = ct * delta / sqrt(k);
+    if (tauConvMax > 0.0) {
+      su2double vel2 = 0.0;
+      for (unsigned short iDim = 0; iDim < nDim; iDim++) vel2 += pow(V_i[idx.Velocity()+iDim], 2);
+      tLES = min(tLES, tauConvMax*delta/max(sqrt(vel2), 1e-10));
+    }
     su2double tBlended = lesMode_i*tLES + (1.0-lesMode_i)*tRANS;
     su2double tRat = timeStep / tBlended;
     
@@ -886,7 +892,8 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
       corrFac = sqrt(1.0+0.5*tRat);
     }
     
-    su2double scaleFactor = lesMode_i * 1.0/tBlended * sqrt(2.0/tRat) * corrFac;
+    /*--- Unit variance, the LES sensor weights only the stress and the turbulence source. ---*/
+    su2double scaleFactor = 1.0/tBlended * sqrt(2.0/tRat) * corrFac;
 
     for (unsigned short iVar = 2; iVar < nVar; iVar++) {
       Residual[iVar] = scaleFactor * Density_i * stochSource[iVar-2] - 1.0/tBlended * Density_i * ScalarVar_i[iVar]; 
@@ -1031,6 +1038,7 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
         AD::SetPreaccIn(maxDelta_i);
         if (sbs.useMeanTurb) AD::SetPreaccIn(avg_turb_ke_i, turbVarTimeN_i);
         if (sbs.dampTimeFiltering || sbs.dampStochTerm) AD::SetPreaccIn(modeledFraction_i);
+        if (sbs.SBS_TauConvMax > 0.0) AD::SetPreaccIn(V_i + idx.Velocity(), nDim);
       }
     }
 
@@ -1197,7 +1205,7 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
         dk = min(max(eff_intermittency, 0.1), 1.0) * dk;
       }
 
-      /*--- omega/k production ratio alpha rho/mu_t (= pw/pk without limiter, filtering, LM, sustaining terms). ---*/
+      /*--- Stochastic term also in omega, as a production (alpha rho/mu_t): d(nu_t)/nu_t = (1-alpha) dk/k, close to SA's 0.5. ---*/
       su2double jacStochK_k = 0.0, jacStochOm_om = 0.0;
       if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceTurb) {
         const su2double prodFac = (Eddy_Viscosity_i > EPS) ? alfa_blended * Density_i / Eddy_Viscosity_i : 0.0;
@@ -1254,7 +1262,7 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
 
       if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceType == LANGEVIN) {
         ResidualStochEquations(config->GetSBSParam().useMeanTurb, config->GetDelta_UnstTimeND(), config->GetSBSParam().SBS_Ctau, maxDelta_i,
-                               config->GetTime_Marching());
+                               config->GetTime_Marching(), config->GetSBSParam().SBS_TauConvMax);
       }
     }
 

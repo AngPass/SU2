@@ -2067,14 +2067,11 @@ void CTurbSASolver::ComputeUnderRelaxationFactor(CSolver** solver_container, con
    SA_NEG model is more robust due to allowing for negative nu_tilde,
    so the under-relaxation is not applied to that variant. */
 
-  if (config->GetSAParsedOptions().version == SA_OPTIONS::NEG ||
-      config->GetSBSParam().StochasticBackscatter) return;
-
-  /* Loop over the solution update given by relaxing the linear
-   system for this nonlinear iteration. */
+  if (config->GetSAParsedOptions().version == SA_OPTIONS::NEG) return;
 
   const su2double allowableRatio =  config->GetMaxUpdateFractionSA();
 
-  ComputeUnderRelaxationFactorHelper(solver_container, allowableRatio);
+  /*--- nu_tilde only. ---*/
+  ComputeUnderRelaxationFactorHelper(solver_container, allowableRatio, 1);
 
 }

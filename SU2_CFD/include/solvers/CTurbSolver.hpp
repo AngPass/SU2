@@ -195,6 +195,8 @@ public:
    * \brief Compute a suitable under-relaxation parameter to limit the change in the solution variables over
    * a nonlinear iteration for stability.
    * \param[in] allowableRatio - Maximum percentage update in variable per iteration.
+   * \param[in] nVarLimited - Number of leading variables checked (Langevin variables excluded).
    */
-  void ComputeUnderRelaxationFactorHelper(CSolver** solver_container, su2double allowableRatio);
+  void ComputeUnderRelaxationFactorHelper(CSolver** solver_container, su2double allowableRatio,
+                                          unsigned short nVarLimited);
 };

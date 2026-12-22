@@ -4537,6 +4537,10 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (SBSParam.SBS_Kappa4 < 0.0)
       SU2_MPI::Error("Langevin artificial dissipation coefficient (SBS_KAPPA_4TH) must be non-negative.", CURRENT_FUNCTION);
 
+    if (SBSParam.stochSourceType == LANGEVIN && SBSParam.SBS_Kappa4 == 0.0 && rank == MASTER_NODE)
+      cout << "WARNING: SBS_KAPPA_4TH= 0, the centered advection of the Langevin equations has no dissipation "
+              "and may develop odd-even oscillations." << endl;
+
     if (SBSParam.SBS_maxIterSmooth > 0 && SBSParam.SBS_Cdelta < 0.0)
       SU2_MPI::Error("Backscatter lengthscale coefficient (SBS_LENGTHSCALE_COEFF) must be non-negative.", CURRENT_FUNCTION);
 

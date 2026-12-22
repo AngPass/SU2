@@ -777,12 +777,13 @@ void CTurbSSTSolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contai
     k += relax*(k_new - k);
     omega += relax*(omega_new - omega);
 
-    su2double solution[MAXNVAR] = {k, omega};
-
-    nodes->SetSolution_Old(iPoint_Neighbor,solution);
-    nodes->SetSolution(iPoint_Neighbor,solution);
-
-    LinSysRes.SetBlock_Zero(iPoint_Neighbor);
+    /*--- Only k and omega are imposed, the Langevin variables are kept. ---*/
+    for (unsigned short iVar = 0; iVar < 2; iVar++) {
+      const su2double value = (iVar == 0) ? k : omega;
+      nodes->SetSolution_Old(iPoint_Neighbor, iVar, value);
+      nodes->SetSolution(iPoint_Neighbor, iVar, value);
+      LinSysRes(iPoint_Neighbor, iVar) = 0.0;
+    }
 
     if (implicit) {
       /*--- includes 1 in the diagonal ---*/
@@ -1040,11 +1041,19 @@ void CTurbSSTSolver::SetLangevinSourceTerms(CConfig *config, CGeometry* geometry
   }
 }
 
-su2double CTurbSSTSolver::GetStochTimeScale(const CGeometry*, CSolver**, const CConfig* config,
+su2double CTurbSSTSolver::GetStochTimeScale(const CGeometry*, CSolver** solver, const CConfig* config,
                                             unsigned long iPoint) const {
+  const auto& sbs = config->GetSBSParam();
   const su2double timeStep = config->GetDelta_UnstTimeND();
-  const su2double tke = config->GetSBSParam().useMeanTurb ? nodes->GetMeanTurbKinEnergy(iPoint) : nodes->GetSolution(iPoint, 0);
-  const su2double timeLES = config->GetSBSParam().SBS_Ctau * nodes->GetDES_FilterWidth(iPoint) / sqrt(max(tke, 1e-10));
+  const su2double maxDelta = nodes->GetDES_FilterWidth(iPoint);
+  const su2double tke = sbs.useMeanTurb ? nodes->GetMeanTurbKinEnergy(iPoint) : nodes->GetSolution(iPoint, 0);
+  su2double timeLES = sbs.SBS_Ctau * maxDelta / sqrt(max(tke, 1e-10));
+  if (sbs.SBS_TauConvMax > 0.0) {
+    const auto* flowNodes = su2staticcast_p<const CFlowVariable*>(solver[FLOW_SOL]->GetNodes());
+    su2double vel2 = 0.0;
+    for (unsigned short iDim = 0; iDim < nDim; iDim++) vel2 += pow(flowNodes->GetVelocity(iPoint, iDim), 2);
+    timeLES = min(timeLES, sbs.SBS_TauConvMax * maxDelta / max(sqrt(vel2), 1e-10));
+  }
   const su2double timeRANS = 1.0 / (constants[6] * max(nodes->GetSolution(iPoint, 1), 1e-10));
   const su2double lesMode = nodes->GetLES_Mode(iPoint);
   return min(timeRANS, 10.0*timeStep) * (1.0-lesMode) + timeLES * lesMode;
@@ -1985,9 +1994,8 @@ void CTurbSSTSolver::SetUniformInlet(const CConfig* config, unsigned short iMark
 void CTurbSSTSolver::ComputeUnderRelaxationFactor(CSolver** solver_container, const CConfig *config) {
   SU2_ZONE_SCOPED
 
-  if (config->GetSBSParam().StochasticBackscatter) return;
-
   const su2double allowableRatio = config->GetMaxUpdateFractionSST();
 
-  ComputeUnderRelaxationFactorHelper(solver_container, allowableRatio);
+  /*--- k and omega only. ---*/
+  ComputeUnderRelaxationFactorHelper(solver_container, allowableRatio, 2);
 }

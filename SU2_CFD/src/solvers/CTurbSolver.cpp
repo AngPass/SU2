@@ -394,7 +394,8 @@ unsigned long CTurbSolver::RegisterSolutionExtra(bool input, const CConfig* conf
   return 0;
 }
 
-void CTurbSolver::ComputeUnderRelaxationFactorHelper(CSolver** solver_container, su2double allowableRatio) {
+void CTurbSolver::ComputeUnderRelaxationFactorHelper(CSolver** solver_container, su2double allowableRatio,
+                                                     unsigned short nVarLimited) {
   SU2_ZONE_SCOPED
 
   /* Loop over the solution update given by relaxing the linear
@@ -405,7 +406,7 @@ void CTurbSolver::ComputeUnderRelaxationFactorHelper(CSolver** solver_container,
     su2double localUnderRelaxation = 1.0;
     bool limitedDecrease = false;
 
-    for (unsigned short iVar = 0; iVar < nVar; iVar++) {
+    for (unsigned short iVar = 0; iVar < nVarLimited; iVar++) {
 
       su2double current_sol = nodes->GetSolution(iPoint, iVar);
       if (Conservative) {
