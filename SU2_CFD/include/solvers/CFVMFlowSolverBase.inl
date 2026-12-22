@@ -514,6 +514,9 @@ CNumerics::ResidualType<> CFVMFlowSolverBase<V, R>::Viscous_Residual_impl(unsign
     if (!IsHybridRANSLES_SST(config->GetKind_HybridRANSLES())) {
       numerics->SetMaxDelta(turbNodes->GetDES_FilterWidth(iPoint), turbNodes->GetDES_FilterWidth(jPoint));
     }
+    if (config->GetSBSParam().StochBackscatterInBox) {
+      numerics->SetSBSInBox(turbNodes->GetSBSInBox(iPoint), turbNodes->GetSBSInBox(jPoint));
+    }
     if (IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) && config->GetSBSParam().useMeanTurb) {
       numerics->SetAvgTurbKineticEnergy(turbNodes->GetMeanTurbKinEnergy(iPoint), turbNodes->GetMeanTurbKinEnergy(jPoint));
     }

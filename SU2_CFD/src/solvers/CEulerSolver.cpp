@@ -2432,7 +2432,7 @@ void CEulerSolver::BackscatterEnergySource(const CGeometry *geometry, CSolver **
     }
 
     const su2double modeledFraction = sbs.dampStochTerm ? turbNodes->GetModeledFraction(iPoint) : 1.0;
-    const su2double Cmag = sbs.SBS_Cmag * modeledFraction * turbNodes->GetLES_Mode(iPoint);
+    const su2double Cmag = sbs.SBS_Cmag * modeledFraction * turbNodes->GetLES_Mode(iPoint) * turbNodes->GetSBSInBox(iPoint);
     const auto* vorticity = nodes->GetVorticity(iPoint);
     const su2double xiDotVor = vorticity[0]*xi[0] + vorticity[1]*xi[1] + vorticity[2]*xi[2];
 

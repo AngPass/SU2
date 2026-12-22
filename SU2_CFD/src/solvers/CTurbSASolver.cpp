@@ -513,6 +513,7 @@ void CTurbSASolver::Source_Residual(CGeometry *geometry, CSolver **solver_contai
             numerics->SetStochSource(nodes->GetOU_Process(iPoint, iDim), iDim);
         }
         numerics->SetLES_Mode(nodes->GetLES_Mode(iPoint), 0.0);
+        if (config->GetSBSParam().StochBackscatterInBox) numerics->SetSBSInBox(nodes->GetSBSInBox(iPoint), 0.0);
         numerics->SetMaxDelta(nodes->GetDES_FilterWidth(iPoint), 0.0);
         numerics->SetWallDistance(geometry->nodes->GetWall_Distance(iPoint), 0.0);
 

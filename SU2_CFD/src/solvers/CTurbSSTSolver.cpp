@@ -574,6 +574,7 @@ void CTurbSSTSolver::Source_Residual(CGeometry *geometry, CSolver **solver_conta
             numerics->SetStochSource(nodes->GetOU_Process(iPoint, iDim), iDim);
         }
         numerics->SetLES_Mode(nodes->GetLES_Mode(iPoint), 0.0);
+        if (config->GetSBSParam().StochBackscatterInBox) numerics->SetSBSInBox(nodes->GetSBSInBox(iPoint), 0.0);
         numerics->SetMaxDelta(nodes->GetDES_FilterWidth(iPoint), 0.0);
         /*--- Mean TKE, and k^n for the lagged Patankar sink (current k without dual time stepping). ---*/
         if (config->GetSBSParam().useMeanTurb) {

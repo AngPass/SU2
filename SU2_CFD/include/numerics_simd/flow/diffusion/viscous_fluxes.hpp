@@ -99,6 +99,7 @@ protected:
   const bool dampStochTerm;
   const bool dampTimeFiltering;
   const bool modeledFraction; /*!< \brief Modeled fraction stored by the SST solver. */
+  const bool sbsInBox; /*!< \brief Stochastic stress confined to the SBS_IN_BOX box. */
   const unsigned short stochSourceType;
   const su2double sbsCmag;
   const su2double constDES;
@@ -133,6 +134,8 @@ protected:
     dampTimeFiltering(config.GetSBSParam().dampTimeFiltering),
     modeledFraction(hybridSST && config.GetSBSParam().StochasticBackscatter && !config.GetLES_FVM() &&
                     (config.GetSBSParam().dampTimeFiltering || config.GetSBSParam().dampStochTerm)),
+    sbsInBox(config.GetSBSParam().StochBackscatterInBox && !config.GetLES_FVM() &&
+             config.GetKind_HybridRANSLES() != NO_HYBRIDRANSLES),
     stochSourceType(config.GetSBSParam().stochSourceType),
     sbsCmag(config.GetSBSParam().SBS_Cmag),
     constDES(config.GetConst_DES()) {
@@ -238,6 +241,11 @@ protected:
     if (dampStochTerm) {
       const auto mf = [&](unsigned long iP) { return getModeledFraction(iP); };
       coeff *= 0.5 * (gatherPoint(iPoint, mf) + gatherPoint(jPoint, mf));
+    }
+    /*--- Zero outside the SBS_IN_BOX box. ---*/
+    if (sbsInBox) {
+      const auto box = [&](unsigned long iP) { return turbVars->GetSBSInBox(iP); };
+      coeff *= 0.5 * (gatherPoint(iPoint, box) + gatherPoint(jPoint, box));
     }
 
     Double S[3][3];

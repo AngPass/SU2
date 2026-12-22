@@ -405,14 +405,16 @@ protected:
                                  unsigned long iPoint);
 
   /*!
-   * \brief Scaling of the stochastic forcing intensity (modeled fraction with SBS_DAMP_SOURCE).
+   * \brief Scaling of the stochastic forcing intensity (modeled fraction with SBS_DAMP_SOURCE, box flag with SBS_IN_BOX).
    * \param iPoint - Index of the point.
    * \param config - Definition of the particular problem.
    * \param node_turb - Turbulence-model solver solution.
    * \return Scaling factor of the forcing intensity.
    */
   inline su2double GetStochForcingScaling(unsigned long iPoint, const CConfig *config, const CVariable *node_turb) const {
-    return config->GetSBSParam().dampStochTerm ? node_turb->GetModeledFraction(iPoint) : 1.0;
+    const su2double modeledFraction = config->GetSBSParam().dampStochTerm ? node_turb->GetModeledFraction(iPoint) : 1.0;
+    const su2double inBox = config->GetSBSParam().StochBackscatterInBox ? node_turb->GetSBSInBox(iPoint) : 1.0;
+    return modeledFraction * inBox;
   }
 
   /*!

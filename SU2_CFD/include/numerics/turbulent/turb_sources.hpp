@@ -164,7 +164,7 @@ class CSourceBase_TurbSA : public CNumerics {
           dk/dnu_t: k = (nu_t/L)^2 gives (Cmag/2)*nu_t*(Omega.xi); k = nu_t*|S_mean| (SBS_TKE_STRAIN, with
           |S_mean| frozen in time, so it cancels) gives Cmag*nu_t*(Omega.xi), hence the factor 2 below.
           Same with the mean nu_t (SBS_USE_MEAN_TURB). ---*/
-    const su2double Cmag = config->GetSBSParam().SBS_Cmag * lesMode_i * (config->GetSBSParam().tkeStrain ? 2.0 : 1.0);
+    const su2double Cmag = config->GetSBSParam().SBS_Cmag * lesMode_i * sbsInBox_i * (config->GetSBSParam().tkeStrain ? 2.0 : 1.0);
 
     const bool isLangevin = (config->GetSBSParam().stochSourceType == LANGEVIN);
     const su2double stochDotVor = isLangevin
@@ -911,9 +911,9 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
   inline void AddStochSource(const CConfig* config, su2double& prodK, su2double& prodOm, su2double prodFac,
                              su2double& jacK_k, su2double& jacOm_om) {
 
-    /*--- Intensity weighted by the LES sensor and, with SBS_DAMP_SOURCE, by the modeled fraction. ---*/
+    /*--- Intensity weighted by the LES sensor, the box flag and, with SBS_DAMP_SOURCE, by the modeled fraction. ---*/
     const su2double modeledFraction = config->GetSBSParam().dampStochTerm ? modeledFraction_i : 1.0;
-    su2double Cmag = config->GetSBSParam().SBS_Cmag * modeledFraction * lesMode_i;
+    su2double Cmag = config->GetSBSParam().SBS_Cmag * modeledFraction * lesMode_i * sbsInBox_i;
     su2double tke = (config->GetSBSParam().useMeanTurb) ? avg_turb_ke_i : ScalarVar_i[0];
     const bool isLangevin = (config->GetSBSParam().stochSourceType == LANGEVIN);
 

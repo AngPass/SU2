@@ -125,6 +125,9 @@ protected:
   su2double
   modeledFraction_i = 1.0, /*!< \brief Fraction of turbulent kinetic energy that is modeled at point i, used to scale the Stochastic Backscatter Model source terms (SST turbulence model). */
   modeledFraction_j = 1.0; /*!< \brief Fraction of turbulent kinetic energy that is modeled at point j, used to scale the Stochastic Backscatter Model source terms (SST turbulence model). */
+  su2double
+  sbsInBox_i = 1.0, /*!< \brief 1 inside the Stochastic Backscatter Model box at point i, 0 outside. */
+  sbsInBox_j = 1.0; /*!< \brief 1 inside the Stochastic Backscatter Model box at point j, 0 outside. */
   const su2double
   *Und_Lapl_i = nullptr,  /*!< \brief Undivided laplacians at point i. */
   *Und_Lapl_j = nullptr;  /*!< \brief Undivided laplacians at point j. */
@@ -959,6 +962,16 @@ public:
   void SetModeledFraction(su2double val_modeledFraction_i, su2double val_modeledFraction_j) {
     modeledFraction_i = val_modeledFraction_i;
     modeledFraction_j = val_modeledFraction_j;
+  }
+
+  /*!
+   * \brief Set the box flag of the Stochastic Backscatter Model (SBS_IN_BOX).
+   * \param[in] val_sbsInBox_i - 1 if point i is inside the box, 0 otherwise.
+   * \param[in] val_sbsInBox_j - 1 if point j is inside the box, 0 otherwise.
+   */
+  void SetSBSInBox(su2double val_sbsInBox_i, su2double val_sbsInBox_j) {
+    sbsInBox_i = val_sbsInBox_i;
+    sbsInBox_j = val_sbsInBox_j;
   }
 
   /*!

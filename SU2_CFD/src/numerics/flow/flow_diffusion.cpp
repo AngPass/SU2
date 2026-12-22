@@ -207,7 +207,9 @@ void CAvgGrad_Base::SetStochSourceMom(const CConfig* config) {
   /*--- Scaled by the modeled fraction with SBS_DAMP_SOURCE. ---*/
   const su2double modeledFraction = config->GetSBSParam().dampStochTerm ?
                                      0.5 * (modeledFraction_i + modeledFraction_j) : 1.0;
-  su2double intensityCoeff = config->GetSBSParam().SBS_Cmag * modeledFraction;
+  /*--- Zero outside the SBS_IN_BOX box. ---*/
+  const su2double inBox = 0.5 * (sbsInBox_i + sbsInBox_j);
+  su2double intensityCoeff = config->GetSBSParam().SBS_Cmag * modeledFraction * inBox;
   su2double density = Mean_PrimVar[nDim+2];
 
   stochStressTensor[0][0] = stochStressTensor[1][1] = stochStressTensor[2][2] = 0.0;
