@@ -1205,7 +1205,9 @@ class CSourcePieceWise_TurbSST final : public CNumerics {
         dk = min(max(eff_intermittency, 0.1), 1.0) * dk;
       }
 
-      /*--- Stochastic term also in omega, as a production (alpha rho/mu_t): d(nu_t)/nu_t = (1-alpha) dk/k, close to SA's 0.5. ---*/
+      /*--- Stochastic term also in omega, scaled by alpha rho/mu_t (modeling choice, not from the energy balance):
+       with unlimited mu_t = rho k/omega, d(nu_t)/nu_t = (1-alpha) dk/k, close to SA's 0.5; where the SST limiter
+       is active rho k/mu_t > omega, and V1994 does not write pw as alpha rho/mu_t pk. ---*/
       su2double jacStochK_k = 0.0, jacStochOm_om = 0.0;
       if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().stochSourceTurb) {
         const su2double prodFac = (Eddy_Viscosity_i > EPS) ? alfa_blended * Density_i / Eddy_Viscosity_i : 0.0;

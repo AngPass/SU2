@@ -4610,6 +4610,11 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
   if ((ContinuousAdjoint && !MG_AdjointFlow) ||
       (TimeMarching == TIME_MARCHING::TIME_STEPPING)) { nMGLevels = 0; }
 
+  /*--- The SBS fields (LES sensor, stochastic variables) are set on the finest mesh only. ---*/
+  if (SBSParam.StochasticBackscatter && !les_fvm && Kind_HybridRANSLES != NO_HYBRIDRANSLES && nMGLevels > 0)
+    SU2_MPI::Error("Stochastic Backscatter with hybrid RANS/LES does not support multigrid, set MGLEVEL= 0.",
+                   CURRENT_FUNCTION);
+
   if (Kind_Solver == MAIN_SOLVER::EULER ||
       Kind_Solver == MAIN_SOLVER::NAVIER_STOKES ||
       Kind_Solver == MAIN_SOLVER::RANS ||

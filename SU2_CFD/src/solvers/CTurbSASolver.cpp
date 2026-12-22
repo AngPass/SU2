@@ -207,6 +207,11 @@ CTurbSASolver::CTurbSASolver(CGeometry *geometry, CConfig *config, const CSolver
 
   CheckSBSSetup(config);
 
+  /*--- Box flag before the first flow residual (it is updated once per time step). ---*/
+  if (config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES && config->GetSBSParam().StochasticBackscatter &&
+      config->GetSBSParam().StochBackscatterInBox)
+    SetBackscatterInBox(config, geometry);
+
   /*--- Add the solver name. ---*/
   SolverName = "SA";
 
@@ -1457,12 +1462,9 @@ void CTurbSASolver::SmoothLangevinSourceTerms(CConfig* config, CGeometry* geomet
   const su2double eps_breakdown = 1e-50;
   /*--- Refresh interval of the non-orthogonal correction (RHS), each refresh restarts BiCGSTAB. ---*/
   const unsigned short gradRefreshInterval = 5;
-  unsigned long timeIter = config->GetTimeIter();
-  unsigned long restartIter = config->GetRestart_Iter();
+  /*--- Assemble the system matrix (from the grid and the filter width), sums completed at periodic points. ---*/
 
-  /*--- Assemble the system matrix (geometric), sums completed at periodic points. ---*/
-
-  if (timeIter == restartIter) {
+  if (SBSSmoothingMatrixUpdate(config)) {
     BEGIN_SU2_OMP_SAFE_GLOBAL_ACCESS
     for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++) {
       su2double maxDelta = nodes->GetDES_FilterWidth(iPoint);
@@ -1529,13 +1531,16 @@ void CTurbSASolver::SmoothLangevinSourceTerms(CConfig* config, CGeometry* geomet
 
     SBSPeriodicComm(geometry, config, PERIODIC_SBS_SUM);
 
-    /*--- Diagonal coefficient and Bessel integral (geometric, computed once). ---*/
+    /*--- Diagonal coefficient and Bessel integral, the latter only at the active points after the first assembly. ---*/
+
+    const bool allPoints = (config->GetTimeIter() == config->GetRestart_Iter());
 
     SU2_OMP_FOR_DYN(omp_chunk_size)
     for (unsigned long iPoint = 0; iPoint < nPointDomain; iPoint++) {
       nodes->SetSmoothingDiag(iPoint, 1.0 + nodes->GetSBSPeriodicBuf(iPoint, 0));
 
       if (!config->GetSBSParam().besselScaleFactor) continue;
+      if (!allPoints && nodes->GetLangevinSourceTermsOld(iPoint, 0) > 3.0*sourceLim) continue;
 
       /*--- Eigenvalues (beta_I, beta_J, beta_K) of the symmetric 3x3 tensor betaTensor. ---*/
 

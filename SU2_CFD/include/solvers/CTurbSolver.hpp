@@ -49,6 +49,19 @@ protected:
   void CheckSBSSetup(const CConfig *config) const;
 
   /*!
+   * \brief Whether the smoothing matrix of the Stochastic Backscatter Model is assembled at this time step:
+   *        at the first one, and at every one if the filter width depends on the flow or the grid moves.
+   * \param[in] config - Definition of the particular problem.
+   */
+  bool SBSSmoothingMatrixUpdate(const CConfig *config) const {
+    if (config->GetTimeIter() == config->GetRestart_Iter()) return true;
+    if (config->GetDynamic_Grid()) return true;
+    const auto kind = config->GetKind_HybridRANSLES();
+    const bool flowDelta = (kind == SA_ZDES || kind == SA_EDDES || kind == SST_EDDES);
+    return flowDelta && config->GetLES_FilterWidth() <= 0.0;
+  }
+
+  /*!
    * \brief Correlation time of the stochastic forcing (OU process, Langevin equations), blended with the LES sensor.
    */
   virtual su2double GetStochTimeScale(const CGeometry *geometry, CSolver **solver, const CConfig *config,

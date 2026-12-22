@@ -131,9 +131,31 @@ void CTurbSolver::LoadRestart(CGeometry** geometry, CSolver*** solver, CConfig* 
 
     unsigned short nVarInRestart = Restart_Vars[1] - skipVars;
     nVarInRestart = min(nVarInRestart, nVar);
-    if (config->GetSBSParam().StochasticBackscatter && !config->GetSBSParam().restartStochField) {
-      unsigned short minVar = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) ? 2 : 1;
-      nVarInRestart = min(nVarInRestart, minVar);
+
+    /*--- Compare the names regardless of the enclosing quotes. ---*/
+    auto sameName = [](string name, const string& ref) {
+      if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
+      return name == ref;
+    };
+
+    if (config->GetSBSParam().StochasticBackscatter) {
+      const unsigned short minVar = IsHybridRANSLES_SST(config->GetKind_HybridRANSLES()) ? 2 : 1;
+      if (!config->GetSBSParam().restartStochField) {
+        nVarInRestart = min(nVarInRestart, minVar);
+      } else if (config->GetSBSParam().stochSourceType == LANGEVIN && nVarInRestart > minVar) {
+        /*--- Langevin variables only if the columns after the model variables are StochVar_x/y/z
+              ("fields" includes the point ID, which is not part of Restart_Data). ---*/
+        const size_t first = skipVars + minVar + 1;
+        const bool found = (nVarInRestart == nVar) && (first + 2 < fields.size()) &&
+                           sameName(fields[first], "StochVar_x") && sameName(fields[first+1], "StochVar_y") &&
+                           sameName(fields[first+2], "StochVar_z");
+        if (!found) {
+          nVarInRestart = minVar;
+          if (rank == MASTER_NODE)
+            cout << "Warning: SBS_RESTART= YES but StochVar_x/y/z not found after the turbulence variables in "
+                 << restart_filename << ": the Langevin variables are initialized to zero." << endl;
+        }
+      }
     }
 
     /*--- Ornstein-Uhlenbeck process, restored by name (StochVar_x/y/z) with SBS_RESTART. ---*/
@@ -141,11 +163,6 @@ void CTurbSolver::LoadRestart(CGeometry** geometry, CSolver*** solver, CConfig* 
     long ouField = -1;
     if (config->GetSBSParam().StochasticBackscatter && config->GetSBSParam().restartStochField &&
         config->GetSBSParam().stochSourceType == ORNSTEIN_UHLENBECK) {
-      /*--- Compare the names regardless of the enclosing quotes. ---*/
-      auto sameName = [](string name, const string& ref) {
-        if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-        return name == ref;
-      };
       const auto fieldIt = std::find_if(fields.begin(), fields.end(),
                                         [&](const string& name) { return sameName(name, "StochVar_x"); });
       if (fieldIt != fields.end() && fieldIt + 2 < fields.end() &&
