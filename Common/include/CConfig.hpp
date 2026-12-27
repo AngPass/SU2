@@ -756,8 +756,8 @@ private:
   Wrt_Restart_Compact,                /*!< \brief Write compact restart files with minimum nr. of variables. */
   Read_Binary_Restart,                /*!< \brief Read binary SU2 native restart files.*/
   Wrt_Restart_Overwrite,              /*!< \brief Overwrite restart files or append iteration number.*/
-  Wrt_Restart_Averages,               /*!< \brief Persist TIME_AVERAGE/BACKSCATTER volume output fields in a companion file and restore them on restart. */
-  Restart_Average,                    /*!< \brief Restore the WRT_RESTART_AVERAGES companion file on restart (unsteady simulations only). */
+  Wrt_Restart_Averages,               /*!< \brief RESTART_AVERAGES is in OUTPUT_FILES. */
+  Restart_Average,                    /*!< \brief Restore the running averages from the companion file on restart. */
   Wrt_Surface_Overwrite,              /*!< \brief Overwrite surface output files or append iteration number.*/
   Wrt_Volume_Overwrite,               /*!< \brief Overwrite volume output files or append iteration number.*/
   Wrt_History_Overwrite,              /*!< \brief Overwrite the history file or append the restart iteration to its name.*/
@@ -1284,8 +1284,7 @@ private:
   nInnerIter,                    /*!< \brief Determines the number of inner iterations in each multizone block */
   nTimeIter,                     /*!< \brief Determines the number of time iterations in the multizone problem */
   nIter,                         /*!< \brief Determines the number of pseudo-time iterations in a single-zone problem */
-  Restart_Iter,                  /*!< \brief Determines the restart iteration in the multizone problem */
-  Restart_Iter_Average;          /*!< \brief Iteration from which the WRT_RESTART_AVERAGES companion file is restored, defaults to Restart_Iter */
+  Restart_Iter;                  /*!< \brief Determines the restart iteration in the multizone problem */
   su2double Time_Step;           /*!< \brief Determines the time step for the multizone problem */
   su2double Max_Time;            /*!< \brief Determines the maximum time for the time-domain problems */
 
@@ -1305,10 +1304,8 @@ private:
   *HistoryOutput, *VolumeOutput;  /*!< \brief Kind of the output printed to the history file. */
   unsigned short nScreenOutput,   /*!< \brief Number of screen output variables (max: 6). */
   nHistoryOutput, nVolumeOutput;  /*!< \brief Number of variables printed to the history file. */
-  string *RestartAvgFields;          /*!< \brief Fields (group or field names) persisted across restarts by WRT_RESTART_AVERAGES. */
-  unsigned short nRestartAvgFields;  /*!< \brief Number of fields/groups requested via RESTART_AVG_FIELDS. */
-  TIME_AVG_METHOD Kind_TimeAvgMethod; /*!< \brief Running-average method for TIME_AVERAGE/BACKSCATTER volume output fields. */
-  su2double TimeAvg_Exp_Const;        /*!< \brief Fixed sample weight used when Kind_TimeAvgMethod == EXPONENTIAL. */
+  TIME_AVG_METHOD Kind_TimeAvgMethod; /*!< \brief Running-average method of the TIME_AVERAGE volume output fields. */
+  su2double TimeAvg_Exp_Const;        /*!< \brief Weight of a new sample when Kind_TimeAvgMethod == EXPONENTIAL. */
   bool Multizone_Residual;        /*!< \brief Determines if memory should be allocated for the multizone residual. */
   SST_ParsedOptions sstParsedOptions; /*!< \brief Additional parameters for the SST turbulence model. */
   su2double sstDomainLength;   /*!< \brief Domain length of SST_OPTIONS= TMR_FREESTREAM (dimensional). */
@@ -5225,6 +5222,21 @@ public:
   su2double GetKEEP_Ducros_Threshold(void) const { return KEEP_Ducros_Threshold; }
 
   /*!
+   * \brief Whether the KEEP scheme adds the JST dissipation (any JST_SENSOR_COEFF > 0).
+   */
+  bool GetKEEP_JST_Dissipation(void) const {
+    return (Kind_Centered_Flow == CENTERED::KEEP) && ((Kappa_2nd_Flow > 0.0) || (Kappa_4th_Flow > 0.0));
+  }
+
+  /*!
+   * \brief Whether the centered scheme needs the primitive gradient (LD2, or KEEP with the Ducros sensor).
+   */
+  bool GetCentered_Gradient(void) const {
+    return (Kind_ConvNumScheme_Flow == SPACE_CENTERED) &&
+           ((Kind_Centered_Flow == CENTERED::LD2) || (Kind_Centered_Flow == CENTERED::KEEP && KEEP_Ducros));
+  }
+
+  /*!
    * \brief Factor by which to multiply the dissipation contribution to Jacobians of central schemes.
    * \return The factor.
    */
@@ -5890,12 +5902,6 @@ public:
   bool GetRestart(void) const { return Restart; }
 
   /*!
-   * \brief Flag for whether the WRT_RESTART_AVERAGES companion file is restored on restart.
-   * \return Restart-averages information, if <code>TRUE</code> the running averages are restored. Defaults to RESTART_SOL.
-   */
-  bool GetRestart_Average(void) const { return Restart_Average; }
-
-  /*!
    * \brief Flag for whether binary SU2 native restart files are read.
    * \return Flag for whether binary SU2 native restart files are read, if <code>TRUE</code> then the code will load binary restart files.
    */
@@ -5923,10 +5929,24 @@ public:
   bool GetWrt_Restart_Overwrite(void) const { return Wrt_Restart_Overwrite; }
 
   /*!
-   * \brief Flag for persisting the averaged volume output fields across restarts.
-   * \return Flag for restoring/persisting averaged fields across restarts.
+   * \brief Flag for writing the running averages file (RESTART_AVERAGES in OUTPUT_FILES).
    */
   bool GetWrt_Restart_Averages(void) const { return Wrt_Restart_Averages; }
+
+  /*!
+   * \brief Flag for restoring the running averages from the companion file on restart (unsteady only).
+   */
+  bool GetRestart_Average(void) const { return Restart_Average; }
+
+  /*!
+   * \brief Get the running-average method of the TIME_AVERAGE volume output fields.
+   */
+  TIME_AVG_METHOD GetKind_TimeAvgMethod(void) const { return Kind_TimeAvgMethod; }
+
+  /*!
+   * \brief Get the weight of a new sample when TIME_AVG_METHOD= EXPONENTIAL.
+   */
+  su2double GetTimeAvg_Exp_Const(void) const { return TimeAvg_Exp_Const; }
 
     /*!
    * \brief Flag for whether visualization files are overwritten.
@@ -10024,6 +10044,15 @@ public:
   bool GetIntegrated_HeatFlux() const { return Integrated_HeatFlux; }
 
   /*!
+   * \brief Whether the factorized least-squares gradient metric terms are cached and reused
+   *        across evaluations. This is the default behavior, except for the discrete adjoint
+   *        (the coordinate dependence of the metrics must remain on the tape). With periodic
+   *        boundaries the cached metrics include the periodic contributions and the periodic
+   *        least-squares communications exchange only the right-hand sides.
+   */
+  bool GetLSQMetricCaching() const { return !DiscreteAdjoint; }
+
+  /*!
    * \brief Get Compute Average.
    * \return YES if start computing averages
    */
@@ -10129,12 +10158,6 @@ public:
    * \return Iteration for the restart of multizone problems
    */
   unsigned long GetRestart_Iter(void) const { return Restart_Iter; }
-
-  /*!
-   * \brief Get the iteration from which the WRT_RESTART_AVERAGES companion file is restored.
-   * \return Iteration used to build the solution_average filename (defaults to RESTART_ITER-1).
-   */
-  unsigned long GetRestart_Iter_Average(void) const { return Restart_Iter_Average; }
 
   /*!
    * \brief Get the time step for multizone problems
@@ -10293,26 +10316,6 @@ public:
    * \brief Get the history output field iField
    */
   string GetVolumeOutput_Field(unsigned short iField) const { return VolumeOutput[iField]; }
-
-  /*!
-   * \brief Get the number of fields/groups requested via RESTART_AVG_FIELDS.
-   */
-  unsigned short GetnRestartAvgFields(void) const { return nRestartAvgFields; }
-
-  /*!
-   * \brief Get the RESTART_AVG_FIELDS entry iField (a volume output field or group name).
-   */
-  string GetRestartAvgFields_Field(unsigned short iField) const { return RestartAvgFields[iField]; }
-
-  /*!
-   * \brief Get the running-average method for TIME_AVERAGE/BACKSCATTER volume output fields.
-   */
-  TIME_AVG_METHOD GetKind_TimeAvgMethod(void) const { return Kind_TimeAvgMethod; }
-
-  /*!
-   * \brief Get the fixed sample weight used when TIME_AVG_METHOD == EXPONENTIAL.
-   */
-  su2double GetTimeAvg_Exp_Const(void) const { return TimeAvg_Exp_Const; }
 
   /*!
   * \brief Get the convergence fields for monitoring

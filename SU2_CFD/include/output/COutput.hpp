@@ -93,17 +93,12 @@ protected:
   curOuterIter,                   /*!< \brief Current value of the outer iteration index */
   curInnerIter;                   /*!< \brief Current value of the inner iteration index */
 
-  unsigned long priorAvgSamples = 0; /*!< \brief Number of samples restored from a previous run (WRT_RESTART_AVERAGES). */
-  bool averagedFieldsRestoreAttempted = false; /*!< \brief Guards the one-time restore attempt done
-                                                     right after the data sorters are allocated. */
+  unsigned long priorAvgSamples = 0;          /*!< \brief Number of samples of the averages restored on restart. */
+  bool averagedFieldsRestoreAttempted = false; /*!< \brief The averages are restored once, before the first data load. */
+  TIME_AVG_METHOD timeAvgMethod = TIME_AVG_METHOD::CUMULATIVE; /*!< \brief Running-average method (TIME_AVG_METHOD). */
+  su2double timeAvgExpConst = 0.0;            /*!< \brief Weight of a new sample with the EXPONENTIAL method. */
 
-  TIME_AVG_METHOD timeAvgMethod = TIME_AVG_METHOD::CUMULATIVE; /*!< \brief Running-average method for
-                                                     TIME_AVERAGE/BACKSCATTER fields (TIME_AVG_METHOD),
-                                                     cached from config once per LoadDataIntoSorter call. */
-  su2double timeAvgExpConst = 0.0; /*!< \brief Fixed sample weight used when timeAvgMethod == EXPONENTIAL
-                                                     (TIME_AVG_EXP_CONST), cached alongside timeAvgMethod. */
-
-  su2double PrevStopTime;         /*!< \brief Previous stop time for iteration timing. */
+  su2double PrevStopTime;        /*!< \brief Previous stop time for iteration timing. */
 
   string historyFilename;   /*!< \brief The history filename*/
   ofstream histFile;        /*!< \brief Output file stream for the history */
@@ -261,6 +256,7 @@ protected:
 
   CParallelDataSorter* volumeDataSorter;        //!< Volume data sorter.
   CParallelDataSorter* volumeDataSorterCompact; //!< Volume data sorter for compact files.
+  CParallelDataSorter* volumeDataSorterAvg = nullptr; //!< Volume data sorter for the averages file (RESTART_AVERAGES).
   CParallelDataSorter* surfaceDataSorter;       //!< Surface data sorter.
 
   vector<string> volumeFieldNames;          //!< Vector containing the volume field names.
@@ -1127,15 +1123,20 @@ protected:
   inline virtual void WriteAdditionalFiles(CConfig *config, CGeometry* geometry, CSolver** solver_container){}
 
   /*!
-   * \brief Restore the averaged volume output fields from the companion file (RESTART_AVERAGE).
+   * \brief Restore the running averages from the companion file of the restart (RESTART_AVERAGE).
    * \param[in] config - Definition of the particular problem per zone.
    * \param[in] geometry - Geometrical definition of the problem.
-   * \param[in] solver_container - The container holding all solution data (to seed the solver's mean velocity).
+   * \param[in] solver_container - The container holding all solution data, used to read the file.
    */
   inline virtual void RestoreAveragedFields(CConfig *config, CGeometry* geometry, CSolver** solver_container){}
 
   /*!
-   * \brief Write the averaged volume output fields to the companion restart file (WRT_RESTART_AVERAGES).
+   * \brief Check that the active time-averaged fields have the averages they are computed from.
+   */
+  inline virtual void CheckTimeAveragedFields() const {}
+
+  /*!
+   * \brief Write the running averages to the companion file of the restart (OUTPUT_FILES= RESTART_AVERAGES).
    * \param[in] config - Definition of the particular problem per zone.
    * \param[in] geometry - Geometrical definition of the problem.
    */

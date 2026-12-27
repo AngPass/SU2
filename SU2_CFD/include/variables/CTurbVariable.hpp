@@ -218,17 +218,6 @@ public:
   inline virtual void SetSmoothingDiag(unsigned long iPoint, su2double val_diag) {}
 
   /*!
-   * \brief Mark the points where the Stochastic Backscatter Model is active.
-   */
-  inline virtual void SetSBSInBox(unsigned long iPoint, su2double val_sbsInBox) {}
-
-  /*!
-   * \brief Get the the points where the Stochastic Backscatter Model is active.
-   * \return One if the Stochastic Backscatter Model is active.
-   */
-  inline virtual su2double GetSBSInBox(unsigned long iPoint) const { return 0.0; }
-
-  /*!
    * \brief Write the first blending function of the SST model, for a ghost row: SetBlendingFunc
    *        derives F1 from the wall distance and viscous state, neither of which a ghost point
    *        has, so its ghost row is written directly with the interior point's own F1 instead.

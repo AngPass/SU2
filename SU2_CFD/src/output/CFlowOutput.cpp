@@ -31,13 +31,16 @@
 #include <string>
 #include <sstream>
 #include <iomanip>
+#include <algorithm>
+#include <cmath>
 
 #include "../../include/output/CFlowOutput.hpp"
+#include "../../include/output/filewriter/CFVMDataSorter.hpp"
+#include "../../include/output/filewriter/CSU2BinaryFileWriter.hpp"
 
 #include "../../../Common/include/geometry/CGeometry.hpp"
 #include "../../../Common/include/adt/CADTPointsOnlyClass.hpp"
 #include "../../../Common/include/toolboxes/geometry_toolbox.hpp"
-#include "../../../Common/include/toolboxes/sbs_restart_toolbox.hpp"
 #include "../../include/output/filewriter/CParallelDataSorter.hpp"
 #include "../../include/solvers/CSolver.hpp"
 #include "../../include/solvers/CTurbSolver.hpp"
@@ -165,6 +168,11 @@ void CFlowOutput::SetAnalyzeSurface(const CSolver* const*solver, const CGeometry
   const auto flow_nodes = solver[FLOW_SOL]->GetNodes();
   const CVariable* species_nodes = species ? solver[SPECIES_SOL]->GetNodes() : nullptr;
 
+  /*--- The fluid model is used to compute the thermodynamic state of compressible flows, so that
+   *    non-ideal gases are handled correctly. NEMO uses its own gas model and keeps the ideal relations. ---*/
+  const bool useFluidModel = compressible && !config->GetNEMOProblem();
+  CFluidModel* fluidModel = useFluidModel ? solver[FLOW_SOL]->GetFluidModel() : nullptr;
+
   vector<su2double> Surface_MassFlow          (nMarker,0.0);
   vector<su2double> Surface_Mach              (nMarker,0.0);
   vector<su2double> Surface_Temperature       (nMarker,0.0);
@@ -252,10 +260,25 @@ void CFlowOutput::SetAnalyzeSurface(const CSolver* const*solver, const CGeometry
           }
           else{
             Mach              = sqrt(Velocity2)/SoundSpeed;
-            Temperature       = Pressure / (Gas_Constant * Density);
+            /*--- With SST the enthalpy of the node includes the turbulent kinetic energy. ---*/
             Enthalpy          = flow_nodes->GetEnthalpy(iPoint);
-            TotalTemperature  = Temperature * (1.0 + Mach * Mach * 0.5 * (Gamma - 1.0));
-            TotalPressure     = Pressure * pow( 1.0 + Mach * Mach * 0.5 * (Gamma - 1.0), Gamma / (Gamma - 1.0));
+            if (useFluidModel) {
+              /*--- Total state from the total enthalpy and the static entropy (isentropic stagnation).
+               The total enthalpy is computed without the turbulent kinetic energy, as in the boundary
+               conditions and the turbomachinery output. ---*/
+              Temperature     = flow_nodes->GetTemperature(iPoint);
+              fluidModel->SetTDState_Prho(Pressure, Density);
+              const su2double Entropy = fluidModel->GetEntropy();
+              const su2double TotalEnthalpy = fluidModel->GetStaticEnergy() + Pressure / Density + 0.5 * Velocity2;
+              fluidModel->SetTDState_hs(TotalEnthalpy, Entropy);
+              TotalTemperature = fluidModel->GetTemperature();
+              TotalPressure    = fluidModel->GetPressure();
+            }
+            else {
+              Temperature       = Pressure / (Gas_Constant * Density);
+              TotalTemperature  = Temperature * (1.0 + Mach * Mach * 0.5 * (Gamma - 1.0));
+              TotalPressure     = Pressure * pow( 1.0 + Mach * Mach * 0.5 * (Gamma - 1.0), Gamma / (Gamma - 1.0));
+            }
           }
 
           /*--- Compute the mass Surface_MassFlow ---*/
@@ -2026,9 +2049,9 @@ void CFlowOutput::AddHeatCoefficients(const CConfig* config) {
 
   /// BEGIN_GROUP: HEAT, DESCRIPTION: Heat coefficients on all surfaces set with MARKER_MONITORING.
   /// DESCRIPTION: Total heatflux
-  AddHistoryOutput("TOTAL_HEATFLUX", "HF", ScreenOutputFormat::SCIENTIFIC, "HEAT", "Total heatflux on all surfaces set with MARKER_MONITORING.", HistoryFieldType::COEFFICIENT);
+  AddHistoryOutput("TOTAL_HEATFLUX", "HF", ScreenOutputFormat::SCIENTIFIC, "HEAT", "Total heatflux on all surfaces set with MARKER_MONITORING, including radiation if a RADIATION_MODEL is used.", HistoryFieldType::COEFFICIENT);
   /// DESCRIPTION: Maximal heatflux
-  AddHistoryOutput("MAXIMUM_HEATFLUX", "maxHF", ScreenOutputFormat::SCIENTIFIC, "HEAT", "Maximum heatflux across all surfaces set with MARKER_MONITORING.", HistoryFieldType::COEFFICIENT);
+  AddHistoryOutput("MAXIMUM_HEATFLUX", "maxHF", ScreenOutputFormat::SCIENTIFIC, "HEAT", "Maximum heatflux across all surfaces set with MARKER_MONITORING, including radiation if a RADIATION_MODEL is used.", HistoryFieldType::COEFFICIENT);
 
   vector<string> Marker_Monitoring;
   Marker_Monitoring.reserve(config->GetnMarker_Monitoring());
@@ -2629,26 +2652,24 @@ void CFlowOutput::WriteAdditionalFiles(CConfig *config, CGeometry *geometry, CSo
 
 }
 
-vector<string> CFlowOutput::GetRequestedAvgFieldNames(const CConfig *config) const {
+namespace {
+/*--- Column of the averages file with the number of samples of the averages. ---*/
+const string AVG_SAMPLES_FIELD = "Avg_Samples";
+}
 
-  /*--- Fields/groups requested via RESTART_AVG_FIELDS (matched the same way as VOLUME_OUTPUT: by
-        group name or by individual field name), restricted to those actually part of the active
-        volume output selection (valid offset). PreprocessVolumeOutput already force-adds any
-        missing RESTART_AVG_FIELDS entry so this should always hold. ---*/
+vector<string> CFlowOutput::GetActiveAvgFieldNames(bool withCoordinates) const {
 
+  /*--- Active (valid offset) fields of the TIME_AVERAGE group, the running averages (MEAN_*, RMS_*) of the
+        BACKSCATTER group, and the COORDINATES group if requested. ---*/
   vector<string> fieldNames;
   for (const auto& name : volumeOutput_List) {
     const auto& field = volumeOutput_Map.at(name);
     if (field.offset == -1) continue;
-    bool requested = false;
-    for (unsigned short iField = 0; iField < config->GetnRestartAvgFields(); iField++) {
-      const string& requestedField = config->GetRestartAvgFields_Field(iField);
-      if (requestedField == field.outputGroup || requestedField == name) {
-        requested = true;
-        break;
-      }
-    }
-    if (requested) fieldNames.push_back(name);
+    const bool sbsAverage = field.outputGroup == "BACKSCATTER" &&
+                            (name.rfind("MEAN_", 0) == 0 || name.rfind("RMS_", 0) == 0);
+    if (field.outputGroup == "TIME_AVERAGE" || sbsAverage ||
+        (withCoordinates && field.outputGroup == "COORDINATES"))
+      fieldNames.push_back(name);
   }
   return fieldNames;
 }
@@ -2657,84 +2678,101 @@ void CFlowOutput::WriteAveragedFields(CConfig *config, CGeometry *geometry) {
 
   if (!config->GetWrt_Restart_Averages()) return;
 
-  const vector<string> fieldNames = GetRequestedAvgFieldNames(config);
-  if (fieldNames.empty()) return;
-
-  vector<short> offsets;
-  offsets.reserve(fieldNames.size());
-  for (const auto& name : fieldNames) offsets.push_back(volumeOutput_Map.at(name).offset);
-
-  const string filename = config->GetFilename(config->GetRestart_FileName() + "_average", ".dat", curTimeIter);
-
-  if (rank == MASTER_NODE) {
-    /*--- Truncate to the column width so an overly long filename cannot push this row's right
-          border past the table's fixed width and misalign it with the header/footer. ---*/
-    const auto width = static_cast<size_t>(fileWritingTable->GetColumnWidth(1));
-    (*fileWritingTable) << "SU2 binary average restart" << (filename.size() > width ? filename.substr(0, width) : filename);
+  /*--- Coordinates first, as in the restart files, so that the file can be interpolated to another mesh. ---*/
+  const vector<string> keys = GetActiveAvgFieldNames(true);
+  vector<string> fieldNames;
+  vector<unsigned short> offsets;
+  for (const auto& key : keys) {
+    fieldNames.push_back(volumeOutput_Map.at(key).fieldName);
+    offsets.push_back(volumeOutput_Map.at(key).offset);
   }
 
-  SBSRestartToolbox::WriteMeanFields(filename, geometry, geometry->GetnPointDomain(), fieldNames,
-      curAbsTimeIter + priorAvgSamples + 1,
-      [&](unsigned long iPoint, su2double* row) {
-        for (size_t iVar = 0; iVar < offsets.size(); iVar++)
-          row[iVar] = volumeDataSorter->GetUnsortedData(iPoint, static_cast<unsigned short>(offsets[iVar]));
-      });
+  /*--- Last column: the number of samples, the same at every point. ---*/
+  fieldNames.push_back(AVG_SAMPLES_FIELD);
+  const auto nAvgFields = static_cast<unsigned short>(offsets.size());
+  const auto iSamples = nAvgFields;
+  const auto nSamples = static_cast<passivedouble>(curAbsTimeIter + priorAvgSamples + 1);
+
+  /*--- As for the compact restarts, a sorter that holds only the fields of the file. ---*/
+  if (volumeDataSorterAvg == nullptr) {
+    volumeDataSorterAvg = new CFVMDataSorter(config, geometry, fieldNames);
+    volumeDataSorterAvg->SetRequiredFieldNames(fieldNames);
+  }
+  for (unsigned long iPoint = 0; iPoint < geometry->GetnPointDomain(); iPoint++) {
+    for (unsigned short iVar = 0; iVar < nAvgFields; iVar++) {
+      volumeDataSorterAvg->SetUnsortedData(iPoint, iVar, volumeDataSorter->GetUnsortedData(iPoint, offsets[iVar]));
+    }
+    volumeDataSorterAvg->SetUnsortedData(iPoint, iSamples, nSamples);
+  }
+  volumeDataSorterAvg->SortOutputData();
+
+  /*--- The writer appends the .dat extension. ---*/
+  const string filename = config->GetFilename(config->GetRestart_FileName() + "_average", "", curTimeIter);
+
+  if (rank == MASTER_NODE) {
+    /*--- Truncate to the column width, to keep the table aligned. ---*/
+    const auto width = static_cast<size_t>(fileWritingTable->GetColumnWidth(1));
+    const string logName = filename + CSU2BinaryFileWriter::fileExt;
+    (*fileWritingTable) << "SU2 binary average restart" << (logName.size() > width ? logName.substr(0, width) : logName);
+  }
+
+  CSU2BinaryFileWriter fileWriter(volumeDataSorterAvg);
+  fileWriter.WriteData(filename);
 }
 
 void CFlowOutput::RestoreAveragedFields(CConfig *config, CGeometry *geometry, CSolver **solver_container) {
 
-  const string filename = config->GetFilename(config->GetSolution_FileName() + "_average", ".dat", config->GetRestart_Iter_Average());
-  unsigned long nSamples = 0;
+  /*--- Same iteration as the solution read on restart, RESTART_ITER-1. ---*/
+  const auto restartIter = config->GetRestart_Iter();
+  const string filename = config->GetFilename(config->GetSolution_FileName() + "_average", "",
+                                              restartIter > 0 ? restartIter - 1 : 0);
+  const string dataFilename = filename + CSU2BinaryFileWriter::fileExt;
+
+  if (!ifstream(dataFilename).good()) {
+    SU2_MPI::Error("RESTART_AVERAGE= YES but the time-averaged fields file " + dataFilename +
+                   " was not found.\nCheck RESTART_ITER and SOLUTION_FILENAME, or set RESTART_AVERAGE= NO.",
+                   CURRENT_FUNCTION);
+  }
+
+  /*--- Parallel read of the owned points, interpolated if the mesh differs. ---*/
   vector<string> fileFieldNames;
+  su2passivematrix fileData;
+  solver_container[FLOW_SOL]->ReadSU2BinaryPointData(geometry, config, dataFilename, fileFieldNames, fileData);
 
-  /*--- Seed the solver's mean velocity, so that the first time step already uses the restored mean
-        (it is then updated by LoadTimeAveragedData). ---*/
-  /*--- The mean velocity node storage only exists with FILTER_STRESSES or SBS_TKE_STRAIN (see CNSVariable/CIncNSVariable). ---*/
-  const bool meanStrainNeeded = config->GetSBS_MeanStrainNeeded();
-  CVariable* const Node_Flow = (meanStrainNeeded && solver_container != nullptr) ?
-      solver_container[FLOW_SOL]->GetNodes() : nullptr;
+  /*--- Number of samples, the same at every point: take the largest over the ranks, as one may own no points. ---*/
+  const auto itSamples = std::find(fileFieldNames.begin(), fileFieldNames.end(), AVG_SAMPLES_FIELD);
+  if (itSamples == fileFieldNames.end()) {
+    SU2_MPI::Error("The time-averaged fields file " + dataFilename + " has no " + AVG_SAMPLES_FIELD + " field.",
+                   CURRENT_FUNCTION);
+  }
+  const auto iSamples = static_cast<unsigned long>(itSamples - fileFieldNames.begin());
+  passivedouble localSamples = 0.0, globalSamples = 0.0;
+  if (geometry->GetnPointDomain() > 0) localSamples = fileData(0, iSamples);
+  SU2_MPI::Allreduce(&localSamples, &globalSamples, 1, MPI_DOUBLE, MPI_MAX, SU2_MPI::GetComm());
+  const auto nSamples = static_cast<unsigned long>(std::lround(globalSamples));
 
-  const bool found = SBSRestartToolbox::ReadMeanFields(filename, geometry, nSamples,
-      [&](unsigned long iPoint, const string& fieldName, su2double value) {
-        /*--- Seed the solver first: it does not depend on the field being part of the volume output. ---*/
-        if (Node_Flow != nullptr) {
-          if (fieldName == "MEAN_VELOCITY-X") Node_Flow->SetMeanVelocity(iPoint, 0, value);
-          else if (fieldName == "MEAN_VELOCITY-Y") Node_Flow->SetMeanVelocity(iPoint, 1, value);
-          else if (fieldName == "MEAN_VELOCITY-Z" && nDim == 3) Node_Flow->SetMeanVelocity(iPoint, 2, value);
-        }
-
-        const auto it = volumeOutput_Map.find(fieldName);
-        if (it == volumeOutput_Map.end() || it->second.offset == -1) return;
-        volumeDataSorter->SetUnsortedData(iPoint, static_cast<unsigned short>(it->second.offset), value);
-      }, &fileFieldNames);
-
-  if (!found) {
-    if (rank == MASTER_NODE) {
-      cout << "Warning: RESTART_AVERAGE= YES but the time-averaged fields file " << filename
-           << " was not found (check RESTART_ITER_AVERAGE): the running averages start from zero." << endl;
+  /*--- A missing field would restart from zero with the file's sample count, i.e. a wrong average. ---*/
+  string missingFields;
+  for (const auto& key : GetActiveAvgFieldNames()) {
+    const auto& field = volumeOutput_Map.at(key);
+    const auto it = std::find(fileFieldNames.begin(), fileFieldNames.end(), field.fieldName);
+    if (it == fileFieldNames.end()) {
+      missingFields += " " + key;
+      continue;
     }
-    return;
+    const auto iVar = static_cast<unsigned long>(it - fileFieldNames.begin());
+    for (unsigned long iPoint = 0; iPoint < geometry->GetnPointDomain(); iPoint++) {
+      volumeDataSorter->SetUnsortedData(iPoint, field.offset, fileData(iPoint, iVar));
+    }
+  }
+  if (!missingFields.empty()) {
+    SU2_MPI::Error("The time-averaged fields file " + dataFilename + " lacks fields requested in VOLUME_OUTPUT:" +
+                   missingFields + ".\nRemove them from VOLUME_OUTPUT or set RESTART_AVERAGE= NO.", CURRENT_FUNCTION);
   }
 
   priorAvgSamples = nSamples;
   if (rank == MASTER_NODE) {
-    cout << "Restored time-averaged fields from " << filename << " (" << nSamples << " prior samples)." << endl;
-  }
-
-  /*--- Warn about any field this run expects to continue (RESTART_AVG_FIELDS) that is missing from
-        the restored file, e.g. because it was written by a run with a different RESTART_AVG_FIELDS
-        selection. priorAvgSamples above is a single count shared by the whole file, so a missing
-        field does not simply restart from a clean state: it restarts from zero locally but gets
-        scaled by SetAvgVolumeOutputValue as if it already had "nSamples" prior samples, silently
-        under-weighting new samples until enough of them accumulate to outweigh that mismatch. ---*/
-  for (const auto& expectedField : GetRequestedAvgFieldNames(config)) {
-    const bool present = std::find(fileFieldNames.begin(), fileFieldNames.end(), expectedField) != fileFieldNames.end();
-    if (!present && rank == MASTER_NODE) {
-      cout << "Warning: expected averaged field " << expectedField << " (RESTART_AVG_FIELDS) not found in "
-           << filename << ". Its running average restarts from zero but will be weighted as if it already had "
-           << nSamples << " prior samples, i.e. severely under-weighted until enough new samples accumulate."
-           << endl;
-    }
+    cout << "Restored time-averaged fields from " << dataFilename << " (" << nSamples << " prior samples)." << endl;
   }
 }
 
@@ -4464,6 +4502,37 @@ void CFlowOutput::PrepareVolumeData(CConfig *config, CGeometry *geometry, CSolve
   /*--- Add the contributions of the matching periodic points. ---*/
   if (config->GetnMarker_Periodic() > 0)
     dynamic_cast<CTurbSolver*>(solver[TURB_SOL])->SBSPeriodicComm(geometry, config, PERIODIC_SBS_SUM);
+}
+
+void CFlowOutput::CheckTimeAveragedFields() const {
+  /*--- Fluctuations and the averages they are computed from in LoadTimeAveragedData. ---*/
+  const vector<pair<string, vector<string>>> dependencies = {
+    {"UUPRIME", {"MEAN_VELOCITY-X", "RMS_U"}},
+    {"VVPRIME", {"MEAN_VELOCITY-Y", "RMS_V"}},
+    {"UVPRIME", {"MEAN_VELOCITY-X", "MEAN_VELOCITY-Y", "RMS_UV"}},
+    {"PPRIME",  {"MEAN_PRESSURE", "RMS_P"}},
+    {"WWPRIME", {"MEAN_VELOCITY-Z", "RMS_W"}},
+    {"UWPRIME", {"MEAN_VELOCITY-X", "MEAN_VELOCITY-Z", "RMS_UW"}},
+    {"VWPRIME", {"MEAN_VELOCITY-Y", "MEAN_VELOCITY-Z", "RMS_VW"}}};
+
+  const auto isActive = [this](const string& name) {
+    const auto it = volumeOutput_Map.find(name);
+    return it != volumeOutput_Map.end() && it->second.offset != -1;
+  };
+
+  string message;
+  for (const auto& dep : dependencies) {
+    if (!isActive(dep.first)) continue;
+    string missing;
+    for (const auto& name : dep.second) {
+      if (!isActive(name)) missing += (missing.empty() ? "" : ", ") + name;
+    }
+    if (!missing.empty()) message += "  " + dep.first + " needs " + missing + "\n";
+  }
+  if (!message.empty()) {
+    SU2_MPI::Error("VOLUME_OUTPUT: fluctuation fields need the averages they are computed from:\n" + message +
+                   "Add them to VOLUME_OUTPUT, or use the TIME_AVERAGE group.", CURRENT_FUNCTION);
+  }
 }
 
 void CFlowOutput::LoadTimeAveragedData(unsigned long iPoint, CVariable *Node_Flow, CVariable *Node_Turb, const CConfig *config, const CGeometry *geometry){

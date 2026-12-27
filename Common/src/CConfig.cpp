@@ -1292,9 +1292,7 @@ void CConfig::SetConfig_Options() {
   addBoolOption("READ_BINARY_RESTART", Read_Binary_Restart, true);
   /*!\brief WRT_RESTART_OVERWRITE \n DESCRIPTION: overwrite restart files or append iteration number. \n Options: YES, NO \ingroup Config */
   addBoolOption("WRT_RESTART_OVERWRITE", Wrt_Restart_Overwrite, true);
-  /*!\brief WRT_RESTART_AVERAGES \n DESCRIPTION: Persist TIME_AVERAGE/BACKSCATTER volume output fields (running averages) in a companion file, and restore them on restart so the averages continue instead of resetting. \n Options: NO, YES \ingroup Config */
-  addBoolOption("WRT_RESTART_AVERAGES", Wrt_Restart_Averages, false);
-  /*!\brief RESTART_AVERAGE \n DESCRIPTION: Restore the WRT_RESTART_AVERAGES companion file on restart (unsteady simulations only). \n Options: NO, YES \ingroup Config */
+  /*!\brief RESTART_AVERAGE \n DESCRIPTION: Restore the running averages from the companion file on restart, so that they continue instead of restarting from zero (unsteady simulations only). \n Options: NO, YES \ingroup Config */
   addBoolOption("RESTART_AVERAGE", Restart_Average, false);
   /*!\brief WRT_SURFACE_OVERWRITE \n DESCRIPTION: overwrite visualisation files or append iteration number. \n Options: YES, NO \ingroup Config */
   addBoolOption("WRT_SURFACE_OVERWRITE", Wrt_Surface_Overwrite, true);
@@ -1843,7 +1841,8 @@ void CConfig::SetConfig_Options() {
    * Format: ( isothermal marker, wall temperature (static), ... ) \ingroup Config  */
   addStringDoubleListOption("MARKER_ISOTHERMAL", nMarker_Isothermal, Marker_Isothermal, Isothermal_Temperature);
   /*!\brief MARKER_HEATFLUX  \n DESCRIPTION: Specified heat flux wall boundary marker(s)
-   Format: ( Heat flux marker, wall heat flux (static), ... ) \ingroup Config*/
+   Format: ( Heat flux marker, wall heat flux (static), ... ). With a RADIATION_MODEL this is the conductive
+   flux, and the radiative flux of the Marshak condition is added on top. \ingroup Config*/
   addStringDoubleListOption("MARKER_HEATFLUX", nMarker_HeatFlux, Marker_HeatFlux, Heat_Flux);
   /*!\brief INTEGRATED_HEATFLUX \n DESCRIPTION: Prescribe Heatflux in [W] instead of [W/m^2] \ingroup Config \default false */
   addBoolOption("INTEGRATED_HEATFLUX", Integrated_HeatFlux, false);
@@ -2873,8 +2872,6 @@ void CConfig::SetConfig_Options() {
   addUnsignedLongOption("ITER", nIter, 1000);
   /* DESCRIPTION: Restart iteration in the multizone problem. */
   addUnsignedLongOption("RESTART_ITER", Restart_Iter, 1);
-  /* DESCRIPTION: Iteration from which the WRT_RESTART_AVERAGES companion file is restored, defaults to RESTART_ITER-1. */
-  addUnsignedLongOption("RESTART_ITER_AVERAGE", Restart_Iter_Average, 1);
   /* DESCRIPTION: Minimum error threshold for the linear solver for the implicit formulation */
   addDoubleOption("TIME_STEP", Time_Step, 0.0);
   /* DESCRIPTION: Total Physical Time for time-domain problems (s) */
@@ -3274,11 +3271,9 @@ void CConfig::SetConfig_Options() {
   addStringListOption("HISTORY_OUTPUT", nHistoryOutput, HistoryOutput);
   /* DESCRIPTION: Type of output printed to the volume solution file */
   addStringListOption("VOLUME_OUTPUT", nVolumeOutput, VolumeOutput);
-  /* DESCRIPTION: Averaged fields persisted across restarts (default: mean TKE and mean velocity) */
-  addStringListOption("RESTART_AVG_FIELDS", nRestartAvgFields, RestartAvgFields);
-  /* DESCRIPTION: Running-average method for TIME_AVERAGE/BACKSCATTER volume output fields */
+  /* DESCRIPTION: Running-average method of the TIME_AVERAGE volume output fields */
   addEnumOption("TIME_AVG_METHOD", Kind_TimeAvgMethod, TimeAvgMethod_Map, TIME_AVG_METHOD::CUMULATIVE);
-  /* DESCRIPTION: Fixed sample weight used when TIME_AVG_METHOD=EXPONENTIAL, in (0, 1] */
+  /* DESCRIPTION: Weight of a new sample when TIME_AVG_METHOD= EXPONENTIAL, in (0, 1] */
   addDoubleOption("TIME_AVG_EXP_CONST", TimeAvg_Exp_Const, 0.01);
 
   /* DESCRIPTION: History writing frequency (INNER_ITER) */
@@ -3508,6 +3503,12 @@ void CConfig::SetConfig_Parsing(istream& config_buffer){
             newString.append("INC_INLET_USENORMAL is deprecated. Use INLET_USE_NORMAL instead (compatible with all solvers).\n\n");
           else if (!option_name.compare("DATADRIVEN_INITIAL_ENERGY") || !option_name.compare("DATADRIVEN_INITIAL_DENSITY"))
             newString.append("DATADRIVEN_INITIAL_ENERGY and DATADRIVEN_INITIAL_DENSITY are deprecated, there are no replacements.\n\n");
+          else if (!option_name.compare("WRT_RESTART_AVERAGES"))
+            newString.append("WRT_RESTART_AVERAGES was removed. Add RESTART_AVERAGES to OUTPUT_FILES instead.\n\n");
+          else if (!option_name.compare("RESTART_AVG_FIELDS"))
+            newString.append("RESTART_AVG_FIELDS was removed. The averages file holds all the averaged fields of VOLUME_OUTPUT.\n\n");
+          else if (!option_name.compare("RESTART_ITER_AVERAGE"))
+            newString.append("RESTART_ITER_AVERAGE was removed. The averages are read at the iteration of the solution (RESTART_ITER-1).\n\n");
           else if (option_name.rfind("HEAT_SOURCE", 0) == 0)
             newString.append("HEAT_SOURCE options were removed. Use PYTHON_CUSTOM_SOURCE to apply a volumetric heat source with the python wrapper, see TestCases/py_wrapper/custom_heat_source_steady.\n\n");
           else {
@@ -3950,10 +3951,6 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     }
   }
 
-  if (Kind_TimeAvgMethod == TIME_AVG_METHOD::EXPONENTIAL && (TimeAvg_Exp_Const <= 0.0 || TimeAvg_Exp_Const > 1.0)) {
-    SU2_MPI::Error("TIME_AVG_EXP_CONST must be in (0, 1] when TIME_AVG_METHOD= EXPONENTIAL.", CURRENT_FUNCTION);
-  }
-
   /*--- SOLVER= LES / INC_LES are the compressible / incompressible finite volume Navier-Stokes solvers with an
    LES closure. They are stored as NAVIER_STOKES / INC_NAVIER_STOKES (all the solver, iteration and output
    machinery is the same) plus a flag. ---*/
@@ -4196,6 +4193,7 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
       MUSCL_Flow = false;
     }
   }
+
   if (MUSCL_AdjFlow && (Kind_ConvNumScheme_AdjFlow == SPACE_CENTERED)) {
     if (OptionIsSet("MUSCL_ADJFLOW")) {
       SU2_MPI::Error("Centered schemes do not use MUSCL reconstruction (use MUSCL_ADJFLOW= NO).", CURRENT_FUNCTION);
@@ -4451,36 +4449,36 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (TimeMarching != TIME_MARCHING::HARMONIC_BALANCE) { TimeMarching = TIME_MARCHING::STEADY; }
   }
 
-  /*--- RESTART_AVERAGE only applies to unsteady simulations. ---*/
+  /*--- The averages file is requested in OUTPUT_FILES. ---*/
+  Wrt_Restart_Averages = false;
+  for (unsigned short iFile = 0; iFile < nVolumeOutputFiles; iFile++) {
+    if (VolumeOutputFiles[iFile] == OUTPUT_TYPE::RESTART_AVERAGES) Wrt_Restart_Averages = true;
+  }
+
+  /*--- Running averages are only accumulated in unsteady simulations. ---*/
   if (!Time_Domain) {
+    if (Wrt_Restart_Averages) {
+      SU2_MPI::Error("OUTPUT_FILES: RESTART_AVERAGES is only available for unsteady simulations.", CURRENT_FUNCTION);
+    }
     Restart_Average = false;
+  }
+  /*--- The averages file is written and read with the finite volume data structures. ---*/
+  if ((Wrt_Restart_Averages || Restart_Average) && GetFEMSolver()) {
+    SU2_MPI::Error("RESTART_AVERAGES and RESTART_AVERAGE are not available for the FEM solvers.", CURRENT_FUNCTION);
+  }
+
+  /*--- Averages are only restored together with the solution. ---*/
+  if (Restart_Average && !Restart) {
+    SU2_MPI::Error("RESTART_AVERAGE= YES requires RESTART_SOL= YES.", CURRENT_FUNCTION);
+  }
+
+  if (Kind_TimeAvgMethod == TIME_AVG_METHOD::EXPONENTIAL && (TimeAvg_Exp_Const <= 0.0 || TimeAvg_Exp_Const > 1.0)) {
+    SU2_MPI::Error("TIME_AVG_EXP_CONST must be in (0, 1] when TIME_AVG_METHOD= EXPONENTIAL.", CURRENT_FUNCTION);
   }
 
   /*--- Restored running averages continue from the restart iteration. ---*/
-  if (Time_Domain && Restart_Average && Wrt_Restart_Averages && StartWindowIteration > Restart_Iter) {
-    SU2_MPI::Error("WINDOW_START_ITER cannot be larger than RESTART_ITER when the running averages are "
-                   "restored (RESTART_AVERAGE= YES and WRT_RESTART_AVERAGES= YES).", CURRENT_FUNCTION);
-  }
-
-  /*--- RESTART_ITER_AVERAGE defaults to the iteration of the most recent solution file read on an
-        unsteady restart, i.e. RESTART_ITER-1 (see CDriver::Restart), which is also the iteration the
-        companion file was written for (CFlowOutput::WriteAveragedFields uses the current time
-        iteration), unless the user explicitly requests otherwise. ---*/
-  if (!OptionIsSet("RESTART_ITER_AVERAGE")) {
-    Restart_Iter_Average = (Restart_Iter > 0) ? Restart_Iter - 1 : 0;
-  }
-
-  /*--- Default RESTART_AVG_FIELDS: mean TKE (SST), mean eddy viscosity (SA) and mean velocity.
-        Fields that are not part of the volume output are skipped. ---*/
-  if ((Wrt_Restart_Averages ||
-       (Restart_Average && GetSBS_MeanStrainNeeded())) &&
-      nRestartAvgFields == 0) {
-    static const string defaultRestartAvgFields[] = {
-      "MEAN_TURB_KIN_ENERGY", "MEAN_EDDY_VISCOSITY", "MEAN_VELOCITY-X", "MEAN_VELOCITY-Y", "MEAN_VELOCITY-Z"};
-    nRestartAvgFields = 5;
-    RestartAvgFields = new string[nRestartAvgFields];
-    for (unsigned short iField = 0; iField < nRestartAvgFields; iField++)
-      RestartAvgFields[iField] = defaultRestartAvgFields[iField];
+  if (Restart_Average && StartWindowIteration > Restart_Iter) {
+    SU2_MPI::Error("WINDOW_START_ITER cannot be larger than RESTART_ITER when RESTART_AVERAGE= YES.", CURRENT_FUNCTION);
   }
 
   /*--- Consistency checks for the Stochastic Backscatter Model and related options. ---*/
@@ -4516,7 +4514,7 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
       SU2_MPI::Error("Stochastic Backscatter requires an unsteady simulation (TIME_DOMAIN= YES).", CURRENT_FUNCTION);
 
     /*--- In 2D the stress uses only nDim stochastic components (none acts on the momentum), the k sink all 3. ---*/
-    if (val_nDim < 3)
+    if (val_nDim == 2)  // 0 until the mesh dimension is known.
       SU2_MPI::Error("Stochastic Backscatter is available in 3D only.", CURRENT_FUNCTION);
 
     if (DiscreteAdjoint || ContinuousAdjoint)
@@ -4677,7 +4675,37 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
                    CURRENT_FUNCTION);
   }
 
+  /*--- Radiation only acts in flow zones. A solid zone of a multiphysics case that inherits the
+   *    option from the master config ignores it, and the master config itself is not checked. ---*/
+  if (Kind_Radiation != RADIATION_MODEL::NONE && Kind_Regime == ENUM_REGIME::NO_FLOW) {
+    Kind_Radiation = RADIATION_MODEL::NONE;
+  }
   Radiation = (Kind_Radiation != RADIATION_MODEL::NONE);
+
+  if (Radiation && Kind_Regime != ENUM_REGIME::INCOMPRESSIBLE) {
+    SU2_MPI::Error("RADIATION_MODEL is only implemented for the incompressible solvers.", CURRENT_FUNCTION);
+  }
+  if (Radiation && Weakly_Coupled_Heat) {
+    SU2_MPI::Error("RADIATION_MODEL is not compatible with WEAKLY_COUPLED_HEAT_EQUATION, use INC_ENERGY_EQUATION instead.",
+                   CURRENT_FUNCTION);
+  }
+
+  /*--- The P1 model uses the dimensional Stefan-Boltzmann constant with the solver temperature. ---*/
+  if (Radiation && Ref_Inc_NonDim != DIMENSIONAL) {
+    SU2_MPI::Error("RADIATION_MODEL requires INC_NONDIM= DIMENSIONAL.", CURRENT_FUNCTION);
+  }
+
+  /*--- The P1 equation has no axisymmetric source term. ---*/
+  if (Radiation && Axisymmetric) {
+    SU2_MPI::Error("RADIATION_MODEL is not implemented for AXISYMMETRIC= YES.", CURRENT_FUNCTION);
+  }
+
+  /*--- The averaged temperature couplings set the fluid wall temperature from a conductive balance only. ---*/
+  if (Radiation && (Kind_CHT_Coupling == CHT_COUPLING::AVERAGED_TEMPERATURE_NEUMANN_HEATFLUX ||
+                    Kind_CHT_Coupling == CHT_COUPLING::AVERAGED_TEMPERATURE_ROBIN_HEATFLUX)) {
+    SU2_MPI::Error("RADIATION_MODEL requires CHT_COUPLING_METHOD= DIRECT_TEMPERATURE_ROBIN_HEATFLUX or "
+                   "DIRECT_TEMPERATURE_NEUMANN_HEATFLUX.", CURRENT_FUNCTION);
+  }
 
   /*--- Check for unsupported features. ---*/
 
@@ -5650,9 +5678,8 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
   Kappa_2nd_AdjFlow = jst_adj_coeff[0];
   Kappa_4th_AdjFlow = jst_adj_coeff[1];
 
-  /*--- The default JST_SENSOR_COEFF values are tuned for the standard JST scheme and leave too
-        much background (4th order) dissipation for the low-dissipation LD2 scheme. Use a smaller
-        default when LD2 is selected, unless the user explicitly set JST_SENSOR_COEFF. ---*/
+  /*--- The default JST_SENSOR_COEFF values leave too much background dissipation for the LD2 scheme:
+        use a smaller default unless set explicitly. ---*/
 
   if ((Kind_Centered_Flow == CENTERED::LD2) && all_options.count("JST_SENSOR_COEFF")) {
     Kappa_2nd_Flow = 0.0;
@@ -8232,12 +8259,15 @@ void CConfig::SetOutput(SU2_COMPONENT val_software, unsigned short val_izone) {
         }
         else if (Kind_Centered_Flow == CENTERED::KEEP) {
           cout << "Kinetic Energy and Entropy Preserving (KEEP) central scheme for the flow inviscid terms." << endl;
+          /*--- The KEEP energy flux and the Ducros-switched Roe dissipation assume a calorically perfect gas. ---*/
+          if (Kind_FluidModel != STANDARD_AIR && Kind_FluidModel != IDEAL_GAS)
+            SU2_MPI::Error("KEEP scheme available for ideal gas (STANDARD_AIR, IDEAL_GAS) compressible flows only.", CURRENT_FUNCTION);
           if (Kappa_2nd_Flow == 0.0 && Kappa_4th_Flow == 0.0)
             cout << "No artificial dissipation (non-dissipative scheme)." << endl;
           else
             cout << "Scalar JST dissipation added to the KEEP flux." << endl;
           if (KEEP_Ducros)
-            cout << "Ducros shock sensor: Roe dissipation where sensor > " << KEEP_Ducros_Threshold << "." << endl;
+            cout << "Ducros shock sensor: Roe dissipation ramp at " << KEEP_Ducros_Threshold << " +/- 0.1." << endl;
         }
         else {
             cout << "Jameson-Schmidt-Turkel scheme (2nd order in space) for the flow inviscid terms.\n";

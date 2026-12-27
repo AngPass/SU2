@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 ## \file seed_restart_averages.py
-#  \brief Seed the WRT_RESTART_AVERAGES companion file (RESTART_FILENAME_average_XXXXX.dat) from a
+#  \brief Seed the running averages file (RESTART_FILENAME_average_XXXXX.dat) from a
 #         steady RANS solution or an existing mean-velocity field (restart/solution file or .vtu), so
 #         an unsteady run (DDES/URANS) can start FILTER_STRESSES with a physically-reasonable mean
 #         flow instead of accumulating it from scratch.
@@ -29,17 +29,16 @@
 # License along with SU2. If not, see <http://www.gnu.org/licenses/>.
 
 """
-Builds a WRT_RESTART_AVERAGES companion file directly from an existing mean-velocity field (a steady
+Builds a running averages file (OUTPUT_FILES= RESTART_AVERAGES) directly from an existing mean-velocity field (a steady
 RANS restart/solution file, or a .vtu volume output snapshot), instead of accumulating it by running
 an unsteady simulation first.
 
 Background
 ----------
-When WRT_RESTART_AVERAGES=YES, SU2 persists a small companion binary file next to the main restart
-file (<SOLUTION_FILENAME>_average_XXXXX.dat, see CFlowOutput::WriteAveragedFields/RestoreAveragedFields
-in the C++ source) containing the running time-average of a few fields (by default
-MEAN_TURB_KIN_ENERGY and MEAN_VELOCITY-X/Y/Z) plus the number of samples already accumulated. On
-restart (RESTART_AVERAGE=YES), this lets the running average continue coherently instead of resetting.
+With RESTART_AVERAGES in OUTPUT_FILES, SU2 writes a binary file next to the main restart file
+(<RESTART_FILENAME>_average_XXXXX.dat, see CFlowOutput::WriteAveragedFields/RestoreAveragedFields in the
+C++ source) with the time-averaged fields of VOLUME_OUTPUT and the number of samples already
+accumulated. On restart (RESTART_AVERAGE=YES), the running averages continue instead of resetting.
 
 A steady RANS solution IS already an estimate of the mean flow: its velocity field and turbulent
 kinetic energy (SST) are, by construction, time-averaged quantities. This script repackages a
@@ -48,19 +47,13 @@ converged steady RANS restart/solution file into that same companion-file format
     1. Run a normal steady RANS case to convergence.
     2. Run this script on its solution file to produce a *_average_XXXXX.dat file.
     3. Start the unsteady (DDES/URANS) run with RESTART_SOL=YES pointing at the steady solution
-       as initial condition, WRT_RESTART_AVERAGES=YES, RESTART_AVERAGE=YES, and
-       RESTART_ITER_AVERAGE matching the iteration this script's output is named for (see "Output
-       filename" below), so FILTER_STRESSES can be switched on from a mean flow that is already
-       close to converged, rather than starting from zero.
+       as initial condition, RESTART_AVERAGE=YES, and the averages file named for the same
+       iteration as the solution (see "Output filename" below), so FILTER_STRESSES can be switched
+       on from a mean flow that is already close to converged, rather than starting from zero.
 
-Binary format (must match Common/include/toolboxes/sbs_restart_toolbox.hpp exactly):
-    uint64 nSamples
-    uint64 nFields
-    repeated nFields times: uint64 nameLength; char name[nameLength]   (not null-terminated)
-    repeated once per point (any order): uint64 globalPointIndex; float64 value[nFields]
-All integers/floats are written little-endian, double precision, matching a standard (non-AD) SU2
-build. This is the same assumption the C++ writer itself makes ("not portable across endianness or
-precision"); it will not match a build using single precision or a different endianness.
+Binary format: the one of the native SU2 binary restart files (CSU2BinaryFileWriter), double precision,
+one row per point in global index order. The columns are the coordinates (if the source has them,
+SU2 needs them only to interpolate to another mesh), the averages, and Avg_Samples.
 
 Which fields can be derived, and from which source
 ----------------------------------------------------
@@ -86,19 +79,16 @@ Which fields can be derived, and from which source
   IMPORTANT for all three: the point order in the source file must match the mesh's global point
   index order (point i in the file = global point index i), which holds for a full-volume file written
   by SU2 itself, but NOT for a decimated/surface-only export or one reordered by another tool.
-These are exactly the RESTART_AVG_FIELDS SU2 defaults to when WRT_RESTART_AVERAGES=YES (or, with
-WRT_RESTART_AVERAGES=NO, when RESTART_AVERAGE=YES and FILTER_STRESSES is active -- the "frozen mean"
-case) and RESTART_AVG_FIELDS is left empty. If you have customized RESTART_AVG_FIELDS to include
-additional fields, this script will NOT seed those (SU2 will not error, but each missing field
-silently restarts from zero while being weighted as if it already had --samples prior samples -- see
-the warning SU2 prints on restore, and CFlowOutput::RestoreAveragedFields in the C++ source).
+IMPORTANT: SU2 stops if the file lacks any time-averaged field of VOLUME_OUTPUT, as that average would
+be wrong. In the seeded run do not request the whole TIME_AVERAGE (or BACKSCATTER) group: the averages
+needed by the solver (e.g. MEAN_VELOCITY-X/Y/Z for FILTER_STRESSES) are added automatically.
 
 Output filename
 ----------------
 SU2 looks for <SOLUTION_FILENAME (no extension)>_average<suffix>.dat, where <suffix> is
 "_" + the iteration number zero-padded to 5 digits (e.g. "_00000") whenever TIME_DOMAIN=YES, which it
-always is for this feature. The iteration used is RESTART_ITER_AVERAGE if set, otherwise RESTART_ITER-1
-(the most recent solution file read on an unsteady restart), or 0 when RESTART_SOL=NO. For a fresh
+always is for this feature. The iteration used is RESTART_ITER-1 (the most recent solution file read on
+an unsteady restart), and RESTART_SOL=YES is required. For a fresh
 unsteady run seeded from a steady solution the target is therefore usually
 <SOLUTION_FILENAME>_average_00000.dat. Point this script's --output at that exact path.
 
@@ -133,11 +123,12 @@ import numpy as np
 DEFAULT_SAMPLES = 100
 BINARY_MAGIC = 535532
 CGNS_STRING_SIZE = 33
+SAMPLES_FIELD = "Avg_Samples"
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Seed a WRT_RESTART_AVERAGES companion file from a steady RANS restart/solution file."
+        description="Seed a running averages file (RESTART_AVERAGES) from a steady RANS restart/solution file."
     )
     parser.add_argument(
         "--solution",
@@ -149,7 +140,7 @@ def main():
     parser.add_argument(
         "--output",
         required=True,
-        help="Path to write the companion average file to (must match what SU2 will look for, see the "
+        help="Path to write the average file to (must match what SU2 will look for, see the "
         "'Output filename' section in this script's module docstring).",
     )
     parser.add_argument(
@@ -187,7 +178,15 @@ def main():
             "columns in '{}'. Found columns: {}".format(args.solution, ", ".join(header))
         )
 
-    point_ids = data[:, header.index("PointID")].astype(np.uint64)
+    point_ids = data[:, header.index("PointID")].astype(np.int64)
+    if not np.array_equal(np.sort(point_ids), np.arange(len(point_ids))):
+        sys.exit("Error: '{}' does not hold all the points of the mesh once.".format(args.solution))
+
+    # Coordinates first, as in the files written by SU2.
+    coords = [name for name in ("x", "y", "z") if name in header]
+    fields = coords + fields
+    values = [data[:, header.index(name)] for name in coords] + values
+
     write_average_file(args.output, point_ids, fields, values, args.samples)
 
     print("Wrote {} field(s) for {} point(s), {} prior samples, to '{}'.".format(
@@ -352,7 +351,7 @@ TKE_FIELD_CANDIDATES = ["MeanTurbulentKineticEnergy", "Turb_Kin_Energy"]
 
 
 def derive_mean_fields(header, data, velocity_field=None, tke_field=None):
-    """Derive the MEAN_VELOCITY-X/Y/Z and MEAN_TURB_KIN_ENERGY columns from the columns/point-data
+    """Derive the mean velocity and mean TKE columns (named as SU2 names them in the files) from the columns/point-data
     actually present, trying (in order) the explicit --velocity-field/--tke-field override if given,
     then the built-in candidate names, then (for velocity only) the compressible-restart fallback of
     deriving it from Momentum_i/Density. Returns (field_names, field_value_arrays), only including
@@ -363,7 +362,7 @@ def derive_mean_fields(header, data, velocity_field=None, tke_field=None):
 
     for name in ([tke_field] if tke_field else TKE_FIELD_CANDIDATES):
         if name in col:
-            fields.append("MEAN_TURB_KIN_ENERGY")
+            fields.append("MeanTurbulentKineticEnergy")
             values.append(data[:, col[name]])
             break
 
@@ -385,7 +384,7 @@ def derive_mean_fields(header, data, velocity_field=None, tke_field=None):
             velocity.append(data[:, col["Momentum_z"]] / rho)
 
     if velocity is not None:
-        for comp, name in zip(velocity, ["MEAN_VELOCITY-X", "MEAN_VELOCITY-Y", "MEAN_VELOCITY-Z"]):
+        for comp, name in zip(velocity, ["MeanVelocity_x", "MeanVelocity_y", "MeanVelocity_z"]):
             fields.append(name)
             values.append(comp)
 
@@ -393,25 +392,19 @@ def derive_mean_fields(header, data, velocity_field=None, tke_field=None):
 
 
 def write_average_file(path, point_ids, field_names, field_values, nSamples):
-    """Write the companion binary file, matching SBSRestartToolbox::WriteMeanFields exactly
-    (Common/include/toolboxes/sbs_restart_toolbox.hpp): little-endian, double precision."""
+    """Write a native SU2 binary file (see CSU2BinaryFileWriter::WriteData), rows in global index order."""
 
     nPoints = len(point_ids)
-    nFields = len(field_names)
+    names = list(field_names) + [SAMPLES_FIELD]
+    rows = np.empty((nPoints, len(names)), dtype="<f8")
+    rows[point_ids, :-1] = np.column_stack(field_values)
+    rows[:, -1] = nSamples
 
     with open(path, "wb") as f:
-        f.write(struct.pack("<Q", nSamples))
-        f.write(struct.pack("<Q", nFields))
-        for name in field_names:
-            name_bytes = name.encode("ascii")
-            f.write(struct.pack("<Q", len(name_bytes)))
-            f.write(name_bytes)
-
-        record_dtype = np.dtype([("idx", "<u8"), ("vals", "<f8", (nFields,))])
-        records = np.zeros(nPoints, dtype=record_dtype)
-        records["idx"] = point_ids
-        records["vals"] = np.column_stack(field_values)
-        f.write(records.tobytes())
+        f.write(struct.pack("<5i", BINARY_MAGIC, len(names), nPoints, 8, 0))
+        for name in names:
+            f.write(name.encode("ascii").ljust(CGNS_STRING_SIZE, b"\x00"))
+        f.write(rows.tobytes())
 
 
 if __name__ == "__main__":

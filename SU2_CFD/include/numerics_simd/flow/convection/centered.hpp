@@ -1,4 +1,4 @@
-/*!
+﻿/*!
  * \file centered.hpp
  * \brief Centered convective schemes.
  * \author P. Gomes, F. Palacios, T. Economon
@@ -244,7 +244,7 @@ public:
     /*--- Finalize in derived class (static polymorphism). ---*/
 
     derived->finalizeFlux(flux, jac_i, jac_j, implicit, area, projVel, avgV, V,
-                          diffU, iPoint, jPoint, geometry, solution, unitNormal);
+                          diffU, iPoint, jPoint, geometry, solution, unitNormal, projGridVel);
 
     /*--- Add the contributions from the base class (static decorator). ---*/
 
@@ -328,6 +328,8 @@ public:
  *       (JCP 228, 2009), Eqs. 11-13 of the reference, in which the face values of velocity
  *       and pressure are extrapolated with the (Green-Gauss or least-squares) gradients,
  *       Eqs. 14-15, while density and speed of sound are not (alpha_rho = alpha_c = 0).
+ *       As in the reference, the mass flux is 1/2 (rho_i u_L + rho_j u_R).S (Eq. 11) and the internal
+ *       energy c_i c_j / (gamma (gamma-1)) (Eq. 13), i.e. the geometric mean of p/rho over (gamma-1).
  *       Ideal gas only (internal energy from c^2 / (gamma (gamma-1))).
  */
 template<class Decorator>
@@ -340,23 +342,6 @@ private:
   const su2double kappa2;
   const su2double kappa4;
   const su2double alpha;
-
-  /*!
-   * \brief 1 for edges with both nodes on a periodic boundary, where the extrapolation is
-   *        switched off (consistently with the incompressible implementation).
-   */
-  template<class T, size_t N>
-  FORCEINLINE static Double periodicEdge(const simd::Array<T,N>& iPoint, const simd::Array<T,N>& jPoint,
-                                         const CGeometry& geometry) {
-    Double mask;
-    for (size_t k=0; k<N; ++k) {
-      mask[k] = geometry.nodes->GetPeriodicBoundary(iPoint[k]) && geometry.nodes->GetPeriodicBoundary(jPoint[k]);
-    }
-    return mask;
-  }
-  FORCEINLINE static Double periodicEdge(unsigned long iPoint, unsigned long jPoint, const CGeometry& geometry) {
-    return geometry.nodes->GetPeriodicBoundary(iPoint) && geometry.nodes->GetPeriodicBoundary(jPoint);
-  }
 
 public:
   /*!
@@ -382,11 +367,11 @@ public:
                                           const CGeometry& geometry,
                                           const CEulerVariable& solution) const {
 
-    /*--- Distance vector, zeroed on periodic edges to switch off the extrapolation. ---*/
+    /*--- Distance vector scaled by the LD2 coefficient. Edges do not cross periodic boundaries
+     *    (the periodic points are duplicated), so the extrapolation applies on all edges. ---*/
 
     auto d_ij = distanceVector<nDim>(iPoint, jPoint, geometry.nodes->GetCoord());
-    const Double scale = alpha * (1 - periodicEdge(iPoint, jPoint, geometry));
-    for (size_t iDim = 0; iDim < nDim; ++iDim) d_ij(iDim) *= scale;
+    for (size_t iDim = 0; iDim < nDim; ++iDim) d_ij(iDim) *= alpha;
 
     /*--- Gradients of velocity and pressure (primitive rows 1 to nDim+1). ---*/
 
@@ -462,19 +447,7 @@ public:
  * \ingroup ConvDiscr
  * \brief Kinetic Energy and Entropy Preserving (KEEP) central scheme with optional scalar JST dissipation.
  * \note Kuya, Okumura, Sawada, JCP 494 (2023) 112521, doi:10.1016/j.jcp.2023.112521, Eq. 18.
- *       The fluxes of mass (C), momentum (M + G), kinetic energy (K), internal energy (I) and
- *       pressure diffusion (P) are built from arithmetic averages of the nodal primitives, so that
- *       the discrete fluxes reproduce the analytical relations Eqs. 9-11 (KE from mass and momentum,
- *       KE and IE convected by the same mass flux, pressure diffusion split into pressure work and
- *       pressure dilatation). With the vertex-based (median-dual) discretization of SU2 the fluxes
- *       are evaluated at edge midpoints, which is the configuration recommended in the reference.
- *       The scheme is non-dissipative; JST_SENSOR_COEFF = (0, 0) (the default for KEEP) gives the
- *       pure scheme, non-zero values add the scalar JST dissipation (e.g. shock capturing).
- *       With KEEP_DUCROS = YES, first order Roe dissipation, 1/2 |A_roe| (U_j - U_i), is added on
- *       the edges where the Ducros sensor (Ducros et al., JCP 152, 1999)
- *       phi = (div u)^2 / ((div u)^2 + |curl u|^2 + eps), maximum of the two nodes, exceeds
- *       KEEP_DUCROS_THRESHOLD (binary switch), as done with SLAU in Sec. 3.5 of the reference.
- *       Ideal gas only (internal energy p / (rho (gamma-1))).
+ *       Ducros sensor (Ducros et al., JCP 152, 1999): phi = H(-div u) (div u)^2 / ((div u)^2 + |curl u|^2 + eps).
  */
 template<class Decorator>
 class CKEEPScheme : public CCenteredBase<CKEEPScheme<Decorator>,Decorator> {
@@ -490,11 +463,16 @@ private:
   const passivedouble ducrosThreshold;
   const su2double entropyFix;
 
+  /*--- eps = (ducrosEpsCoeff a / h)^2. ---*/
+  static constexpr passivedouble ducrosEpsCoeff = 0.01;
+  /*--- Half width of the switch ramp. ---*/
+  static constexpr passivedouble ducrosRampHalfWidth = 0.1;
+
   /*!
-   * \brief Ducros sensor at a node from the velocity gradient (primitive rows 1 to nDim).
+   * \brief Ducros sensor at a node.
    */
   template<class IdxType>
-  FORCEINLINE Double ducrosSensor(const IdxType& iPoint, const CEulerVariable& solution) const {
+  FORCEINLINE Double ducrosSensor(const IdxType& iPoint, const Double& eps, const CEulerVariable& solution) const {
     const auto grad = gatherVariables<nDim,nDim>(iPoint, solution.GetGradient_Primitive(), 1);
 
     Double div = 0.0;
@@ -505,11 +483,13 @@ private:
       omega2 += pow(grad(2,1) - grad(1,2), 2) + pow(grad(0,2) - grad(2,0), 2);
     }
     const Double div2 = pow(div, 2);
-    return div2 / (div2 + omega2 + 1e-20);
+    const Double compression = div < 0.0;
+    return compression * div2 / (div2 + omega2 + eps);
   }
 
   /*!
-   * \brief Adds w * 1/2 |A_roe| (U_i - U_j) to the flux (w = 0/1 Ducros switch).
+   * \brief Adds w * 1/2 |A_roe| (U_i - U_j) to the flux (w in [0, 1], Ducros switch).
+   * \param[in] projGridVel - Grid velocity projected on the (area-weighted) normal, from the base.
    */
   template<class PrimVarType>
   FORCEINLINE void addDucrosRoeDissipation(VectorDbl<nVar>& flux,
@@ -517,71 +497,36 @@ private:
                                            MatrixDbl<nVar>& jac_j,
                                            const bool implicit,
                                            const Double& area,
-                                           const Double& projVel,
+                                           const Double& projGridVel,
                                            const PrimVarType& avgV,
                                            const CPair<PrimVarType>& V,
                                            const Int& iPoint,
                                            const Int& jPoint,
+                                           const CGeometry& geometry,
                                            const CEulerVariable& solution,
                                            const VectorDbl<nDim>& unitNormal) const {
 
-    const Double phi = fmax(ducrosSensor(iPoint, solution), ducrosSensor(jPoint, solution));
-    const Double active = phi > ducrosThreshold;
+    /*--- Regularization from the acoustic scale of the edge, (c a / h)^2. ---*/
+    const auto vector_ij = distanceVector<nDim>(iPoint, jPoint, geometry.nodes->GetCoord());
+    const Double eps = pow(ducrosEpsCoeff * avgV.speedSound(), 2) / squaredNorm(vector_ij);
+
+    const Double phi = fmax(ducrosSensor(iPoint, eps, solution), ducrosSensor(jPoint, eps, solution));
+    /*--- Linear ramp from 0 to 1 across the threshold. ---*/
+    const Double active = fmin(1.0, fmax(0.0, 0.5 + (phi - ducrosThreshold) / (2 * ducrosRampHalfWidth)));
 
     /*--- Skip the (expensive) Roe matrix when the switch is off in all SIMD lanes. ---*/
     bool any = false;
     for (size_t k = 0; k < Double::Size; ++k) any |= (active[k] > 0.0);
     if (!any) return;
 
-    /*--- SST: H contains k, exclude it from the speed of sound. ---*/
-    const Double tke_i = gatherTke(iPoint, this->tkeVars);
-    const Double tke_j = gatherTke(jPoint, this->tkeVars);
-    const auto roeAvg = roeAveragedVariables(gamma, V, unitNormal, tke_i, tke_j);
+    /*--- Conservatives (the diffU of the base uses rho*H for energy). ---*/
+    CPair<CCompressibleConservatives<nDim> > U;
+    U.i = compressibleConservatives(V.i);
+    U.j = compressibleConservatives(V.j);
 
-    /*--- Grid velocity (normal component), recovered from the projected velocity. ---*/
-    const Double projGridVel = dot(avgV.velocity(), unitNormal) - projVel / area;
-    const Double roeProjVel = roeAvg.projVel - projGridVel;
-
-    VectorDbl<nVar> lambda;
-    for (size_t iDim = 0; iDim < nDim; ++iDim) lambda(iDim) = roeProjVel;
-    lambda(nDim) = roeProjVel + roeAvg.speedSound;
-    lambda(nDim+1) = roeProjVel - roeAvg.speedSound;
-
-    const Double lambdaMin = entropyFix * (abs(roeProjVel) + roeAvg.speedSound);
-    for (size_t iVar = 0; iVar < nVar; ++iVar) lambda(iVar) = fmax(abs(lambda(iVar)), lambdaMin);
-
-    const auto pMat = pMatrix(gamma, roeAvg.density, roeAvg.velocity,
-                              roeAvg.projVel, roeAvg.speedSound, unitNormal, roeAvg.tke);
-    const auto pMatInv = pMatrixInv(gamma, roeAvg.density, roeAvg.velocity,
-                                    roeAvg.projVel, roeAvg.speedSound, unitNormal, roeAvg.tke);
-
-    /*--- Conservative differences (the diffU of the base uses rho*H for energy). ---*/
-    const auto U_i = compressibleConservatives(V.i);
-    const auto U_j = compressibleConservatives(V.j);
-    VectorDbl<nVar> deltaU;
-    for (size_t iVar = 0; iVar < nVar; ++iVar) deltaU(iVar) = U_j.all(iVar) - U_i.all(iVar);
-
-    /*--- SST: the jump of k in rho*E is not acoustic, advect it with the contact wave (as in Roe). ---*/
-    const Double rhoDeltaTke = roeAvg.density * (tke_j - tke_i);
-    deltaU(nVar-1) -= rhoDeltaTke;
-
-    const Double scale = 0.5 * area * active;
-
-    for (size_t iVar = 0; iVar < nVar; ++iVar) {
-      for (size_t jVar = 0; jVar < nVar; ++jVar) {
-        Double absA = 0.0;
-        for (size_t kVar = 0; kVar < nVar; ++kVar) {
-          absA += pMat(iVar,kVar) * lambda(kVar) * pMatInv(kVar,jVar);
-        }
-        const Double dDdU = scale * absA;
-        flux(iVar) -= dDdU * deltaU(jVar);
-        if (implicit) {
-          jac_i(iVar,jVar) += dDdU;
-          jac_j(iVar,jVar) -= dDdU;
-        }
-      }
-    }
-    flux(nVar-1) -= scale * lambda(0) * rhoDeltaTke;
+    addRoeDissipation(gamma, V, U, unitNormal, projGridVel / area, Double(entropyFix), Double(0.5), area, active,
+                      gatherTke(iPoint, this->tkeVars), gatherTke(jPoint, this->tkeVars),
+                      implicit, flux, jac_i, jac_j);
   }
 
 public:
@@ -592,7 +537,7 @@ public:
   CKEEPScheme(const CConfig& config, Ts&... args) : Base(config, args...),
     kappa2(config.GetKappa_2nd_Flow()),
     kappa4(config.GetKappa_4th_Flow()),
-    dissipation((config.GetKappa_2nd_Flow() > 0.0) || (config.GetKappa_4th_Flow() > 0.0)),
+    dissipation(config.GetKEEP_JST_Dissipation()),
     ducros(config.GetKEEP_Ducros()),
     ducrosThreshold(SU2_TYPE::GetValue(config.GetKEEP_Ducros_Threshold())),
     entropyFix(config.GetEntropyFix_Coeff()) {
@@ -629,11 +574,16 @@ public:
 
     /*--- Energy: K = C (u_i.u_j)/2, I = C <p/rho>/(gamma-1), P = (u_i.S p_j + u_j.S p_i)/2. ---*/
     const Double kinEnergy = 0.5 * velIdotJ;
-    const Double intEnergy = 0.5 * (V.i.pressure()/V.i.density() + V.j.pressure()/V.j.density()) / (gamma-1);
+    const Double tke_i = gatherTke(iPoint, this->tkeVars);
+    const Double tke_j = gatherTke(jPoint, this->tkeVars);
+    auto staticEnergy = [](const PrimVarType& v, const Double& tke) -> Double {
+      return v.enthalpy() - v.pressure() / v.density() - 0.5 * squaredNorm<nDim>(v.velocity()) - tke;
+    };
+    const Double intEnergy = 0.5 * (staticEnergy(V.i, tke_i) + staticEnergy(V.j, tke_j));
     const Double pressDiff = 0.5 * (projVel_i*V.j.pressure() + projVel_j*V.i.pressure());
 
     /*--- SST: rho*E contains rho*k, convected as C <k>. ---*/
-    const Double avgTke = 0.5 * (gatherTke(iPoint, this->tkeVars) + gatherTke(jPoint, this->tkeVars));
+    const Double avgTke = 0.5 * (tke_i + tke_j);
 
     flux(nDim+1) = mdot * (kinEnergy + intEnergy + avgTke) + pressDiff;
 
@@ -659,14 +609,15 @@ public:
                                 const CGeometry& geometry,
                                 const CEulerVariable& solution,
                                 const VectorDbl<nDim>& unitNormal,
+                                const Double& projGridVel,
                                 Ts&...) const {
     if (dissipation) {
       Base::addJSTDissipation(kappa2, kappa4, flux, jac_i, jac_j, implicit, area, projVel,
                               avgV, V, diffU, iPoint, jPoint, geometry, solution);
     }
     if (ducros) {
-      addDucrosRoeDissipation(flux, jac_i, jac_j, implicit, area, projVel, avgV, V,
-                              iPoint, jPoint, solution, unitNormal);
+      addDucrosRoeDissipation(flux, jac_i, jac_j, implicit, area, projGridVel, avgV, V,
+                              iPoint, jPoint, geometry, solution, unitNormal);
     }
   }
 };

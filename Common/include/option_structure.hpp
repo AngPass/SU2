@@ -1693,15 +1693,11 @@ static const MapType<std::string, TURB_SGS_MODEL> SGS_Model_Map = {
 };
 
 /*!
- * \brief Types of running-average methods for TIME_AVERAGE/BACKSCATTER volume output fields
- *        (see COutput::SetAvgVolumeOutputValue).
+ * \brief Running-average methods for the TIME_AVERAGE volume output fields (see COutput::SetAvgVolumeOutputValue).
  */
 enum class TIME_AVG_METHOD {
-  CUMULATIVE ,  /*!< \brief Classic cumulative (unweighted) time average: every sample gets equal
-                            weight 1/N, N being the total number of samples accumulated so far. */
-  EXPONENTIAL   /*!< \brief Exponential moving average: every new sample is blended in with a fixed
-                            weight (TIME_AVG_EXP_CONST), so older samples are progressively
-                            down-weighted instead of counting equally forever. */
+  CUMULATIVE,   /*!< \brief Every sample has the same weight 1/N. */
+  EXPONENTIAL   /*!< \brief Exponential moving average, every new sample has the fixed weight TIME_AVG_EXP_CONST. */
 };
 static const MapType<std::string, TIME_AVG_METHOD> TimeAvgMethod_Map = {
   MakePair("CUMULATIVE",  TIME_AVG_METHOD::CUMULATIVE)
@@ -2488,6 +2484,7 @@ enum class OUTPUT_TYPE {
   SURFACE_CGNS,            /*!< \brief CGNS format. */
   STL_ASCII,               /*!< \brief STL ASCII format for surface solution output. */
   STL_BINARY,              /*!< \brief STL binary format for surface solution output. Not implemented yet. */
+  RESTART_AVERAGES,        /*!< \brief SU2 binary file of the running averages, to continue them on restart. */
 };
 static const MapType<std::string, OUTPUT_TYPE> Output_Map = {
   MakePair("TECPLOT_ASCII", OUTPUT_TYPE::TECPLOT_ASCII)
@@ -2514,6 +2511,7 @@ static const MapType<std::string, OUTPUT_TYPE> Output_Map = {
   MakePair("SURFACE_CGNS", OUTPUT_TYPE::SURFACE_CGNS)
   MakePair("STL_ASCII", OUTPUT_TYPE::STL_ASCII)
   MakePair("STL_BINARY", OUTPUT_TYPE::STL_BINARY)
+  MakePair("RESTART_AVERAGES", OUTPUT_TYPE::RESTART_AVERAGES)
 };
 
 /*!

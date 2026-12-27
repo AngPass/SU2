@@ -499,6 +499,17 @@ public:
   inline virtual void SetLES_Mode(unsigned long iPoint, su2double val_les_mode) {}
 
   /*!
+   * \brief Mark the points where the Stochastic Backscatter Model is active.
+   */
+  inline virtual void SetSBSInBox(unsigned long iPoint, su2double val_sbsInBox) {}
+
+  /*!
+   * \brief Get the points where the Stochastic Backscatter Model is active.
+   * \return One if the Stochastic Backscatter Model is active.
+   */
+  inline virtual su2double GetSBSInBox(unsigned long iPoint) const { return 0.0; }
+
+  /*!
    * \brief A virtual member.
    * \param[in] iPoint - Point index.
    * \param[in] iDim - Dimension index.

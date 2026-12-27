@@ -1584,10 +1584,9 @@ void CEulerSolver::CommonPreprocessing(CGeometry *geometry, CSolver **solver_con
   bool center           = (config->GetKind_ConvNumScheme_Flow() == SPACE_CENTERED);
   /*--- LD2 and KEEP (when its dissipation is active) use the JST dissipation,
    *    hence the same sensor and undivided Laplacian. ---*/
-  const bool keep_dissip = (config->GetKind_Centered_Flow() == CENTERED::KEEP) &&
-                           ((config->GetKappa_2nd_Flow() > 0.0) || (config->GetKappa_4th_Flow() > 0.0));
   bool center_jst       = (config->GetKind_Centered_Flow() == CENTERED::JST ||
-                           config->GetKind_Centered_Flow() == CENTERED::LD2 || keep_dissip) && (iMesh == MESH_0);
+                           config->GetKind_Centered_Flow() == CENTERED::LD2 ||
+                           config->GetKEEP_JST_Dissipation()) && (iMesh == MESH_0);
   bool center_jst_ke    = (config->GetKind_Centered_Flow() == CENTERED::JST_KE) && (iMesh == MESH_0);
   bool center_jst_mat   = (config->GetKind_Centered_Flow() == CENTERED::JST_MAT) && (iMesh == MESH_0);
   bool engine           = ((config->GetnMarker_EngineInflow() != 0) || (config->GetnMarker_EngineExhaust() != 0));
@@ -1702,25 +1701,9 @@ void CEulerSolver::Preprocessing(CGeometry *geometry, CSolver **solver_container
     if (limiter && !van_albada) SetPrimitive_Limiter(geometry, config);
   }
 
-  /*--- Gradient of the primitive variables (velocity and pressure), required by the LD2
-        centered scheme. CNSSolver::Preprocessing computes it unconditionally. ---*/
+  /*--- Primitive gradient for LD2 and KEEP-Ducros (CNSSolver::Preprocessing computes it unconditionally). ---*/
 
-  const bool ld2_scheme = center && (config->GetKind_Centered_Flow() == CENTERED::LD2) && (iMesh == MESH_0);
-
-  /*--- The Ducros sensor of the KEEP scheme needs the velocity gradient. ---*/
-  const bool keep_ducros = center && (config->GetKind_Centered_Flow() == CENTERED::KEEP) &&
-                           config->GetKEEP_Ducros() && (iMesh == MESH_0);
-
-  if (!Output && (ld2_scheme || keep_ducros)) {
-    switch (config->GetKind_Gradient_Method()) {
-      case GREEN_GAUSS:
-        SetPrimitive_Gradient_GG(geometry, config); break;
-      case LEAST_SQUARES:
-      case WEIGHTED_LEAST_SQUARES:
-        SetPrimitive_Gradient_LS(geometry, config); break;
-      default: break;
-    }
-  }
+  SetCenteredScheme_Gradient(geometry, config, iMesh, Output);
 }
 
 unsigned long CEulerSolver::SetPrimitive_Variables(CSolver **solver_container, const CConfig *config) {
@@ -7985,10 +7968,10 @@ void CEulerSolver::BC_Supersonic_Inlet(CGeometry *geometry, CSolver **solver_con
                                        CNumerics *conv_numerics, CNumerics *visc_numerics,
                                        CConfig *config, unsigned short val_marker) {
   SU2_ZONE_SCOPED
-  const su2double Gas_Constant = config->GetGas_ConstantND();
   const bool implicit = (config->GetKind_TimeIntScheme() == EULER_IMPLICIT);
   const auto Marker_Tag = config->GetMarker_All_TagBound(val_marker);
   const bool tkeNeeded = (config->GetKind_Turb_Model() == TURB_MODEL::SST);
+  const bool ideal_gas = (config->GetKind_FluidModel() == STANDARD_AIR) || (config->GetKind_FluidModel() == IDEAL_GAS);
 
   /*--- Supersonic inlet flow: there are no outgoing characteristics,
    so all flow variables can be imposed at the inlet. ---*/
@@ -8008,14 +7991,18 @@ void CEulerSolver::BC_Supersonic_Inlet(CGeometry *geometry, CSolver **solver_con
       Velocity[iDim] = Inlet_FlowDir[val_marker][iVertex][iDim] / config->GetVelocity_Ref();
     }
 
-    /*--- Density at the inlet from the gas law. ---*/
+    /*--- Density and energy at the inlet from the fluid model, so that non-ideal gases are handled. ---*/
 
-    const su2double Density = Pressure / (Gas_Constant * Temperature);
-
-    /*--- Compute the energy from the specified state. ---*/
+    auto* fluidModel = GetFluidModel();
+    fluidModel->SetTDState_PT(Pressure, Temperature);
+    const su2double Density = fluidModel->GetDensity();
 
     const su2double Velocity2 = GeometryToolbox::SquaredNorm(int(MAXNDIM), Velocity);
-    const su2double Energy = Pressure / (Density * Gamma_Minus_One) + 0.5 * Velocity2;
+    const su2double Energy = fluidModel->GetStaticEnergy() + 0.5 * Velocity2;
+
+    /*--- Derivatives of the inlet state, needed by the schemes for non-ideal gases. ---*/
+
+    const su2double S_inlet[2] = {fluidModel->GetdPdrho_e(), fluidModel->GetdPde_rho()};
 
     /*--- SST: the total enthalpy contains k. The inlet state uses the k of the node. ---*/
 
@@ -8047,6 +8034,7 @@ void CEulerSolver::BC_Supersonic_Inlet(CGeometry *geometry, CSolver **solver_con
     conv_numerics->SetNormal(Normal);
     conv_numerics->SetPrimitive(V_domain, V_inlet);
     if (tkeNeeded) conv_numerics->SetTurbKineticEnergy(tke, tke);
+    if (!ideal_gas) conv_numerics->SetSecondary(nodes->GetSecondary(iPoint), S_inlet);
 
     if (dynamic_grid)
       conv_numerics->SetGridVel(geometry->nodes->GetGridVel(iPoint),

@@ -256,6 +256,7 @@ COutput::~COutput() {
   delete historyFileTable;
   delete volumeDataSorter;
   delete volumeDataSorterCompact;
+  delete volumeDataSorterAvg;
   delete surfaceDataSorter;
 
 }
@@ -1042,12 +1043,6 @@ bool COutput::SetResultFiles(CGeometry *geometry, CConfig *config, CSolver** sol
                               unsigned long iter, bool force_writing) {
 
   bool isFileWrite = false, dataIsLoaded = false;
-  /*--- Tracks whether this call writes a "genuine" output iteration (periodic multiple of the
-        output frequency, or an explicit force_writing request), as opposed to the extra N-1
-        iteration that CFlowOutput::WriteVolumeOutput also triggers for DT_STEPPING_2ND restart
-        files so that both prior solutions are available on restart. The averages restart file
-        does not need that extra copy, so it is only written on genuine iterations. ---*/
-  bool isPrimaryOutputIter = false;
   const auto nVolumeFiles = config->GetnVolumeOutputFiles();
   const auto* VolumeFiles = config->GetVolumeOutputFiles();
 
@@ -1073,20 +1068,23 @@ bool COutput::SetResultFiles(CGeometry *geometry, CConfig *config, CSolver** sol
     }
     if (!write_file) continue;
 
-    /*--- Determine if this write corresponds to a genuine output iteration, using the base-class
-          frequency check directly (bypassing any derived-class DT_STEPPING_2ND N-1 relaxation). ---*/
-    if (COutput::WriteVolumeOutput(config, iter, force_writing || cauchyTimeConverged, iFile)) isPrimaryOutputIter = true;
-
-    /*--- Partition and sort the data --- */
-
-    volumeDataSorter->SortOutputData();
-    if (volumeDataSorterCompact != nullptr) volumeDataSorterCompact->SortOutputData();
-
     if (rank == MASTER_NODE && !isFileWrite) {
       fileWritingTable->SetAlign(PrintingToolbox::CTablePrinter::CENTER);
       fileWritingTable->PrintHeader();
       fileWritingTable->SetAlign(PrintingToolbox::CTablePrinter::LEFT);
     }
+    isFileWrite = true;
+
+    /*--- The averages file reads the unsorted data, it needs no sorting. ---*/
+    if (VolumeFiles[iFile] == OUTPUT_TYPE::RESTART_AVERAGES) {
+      WriteAveragedFields(config, geometry);
+      continue;
+    }
+
+    /*--- Partition and sort the data --- */
+
+    volumeDataSorter->SortOutputData();
+    if (volumeDataSorterCompact != nullptr) volumeDataSorterCompact->SortOutputData();
 
     /*--- Loop through all requested output files and write
      * the partitioned and sorted data stored in the data sorters. ---*/
@@ -1096,12 +1094,7 @@ bool COutput::SetResultFiles(CGeometry *geometry, CConfig *config, CSolver** sol
     /*--- Write any additonal files defined in the child class ----*/
 
     WriteAdditionalFiles(config, geometry, solver_container);
-
-    isFileWrite = true;
   }
-
-  /*--- Write the averages restart file once per call, on genuine output iterations. ---*/
-  if (isFileWrite && isPrimaryOutputIter) WriteAveragedFields(config, geometry);
 
   if (rank == MASTER_NODE && isFileWrite) {
     fileWritingTable->PrintFooter();
@@ -1900,18 +1893,6 @@ void COutput::PreprocessVolumeOutput(CConfig *config){
      }
   }
 
-  /*--- Force-add the RESTART_AVG_FIELDS to the volume output. ---*/
-  if (config->GetWrt_Restart_Averages()) {
-    for (unsigned short iField = 0; iField < config->GetnRestartAvgFields(); iField++) {
-      const string& name = config->GetRestartAvgFields_Field(iField);
-      auto itAvg = std::find(requestedVolumeFields.begin(), requestedVolumeFields.end(), name);
-      if (itAvg == requestedVolumeFields.end()) {
-        requestedVolumeFields.emplace_back(name);
-        nRequestedVolumeFields++;
-      }
-    }
-  }
-
   /*--- Force-add the time-averaged fields used by the solver. ---*/
   if (config->GetTime_Domain() && config->GetKind_HybridRANSLES() != NO_HYBRIDRANSLES) {
     const auto& sbs = config->GetSBSParam();
@@ -1988,6 +1969,20 @@ void COutput::PreprocessVolumeOutput(CConfig *config){
     }
   }
 
+  /*--- The averages file holds the time-averaged fields requested in VOLUME_OUTPUT. ---*/
+  if (config->GetWrt_Restart_Averages() || config->GetRestart_Average()) {
+    bool hasAvgField = false;
+    for (const auto& it : volumeOutput_Map) {
+      if (it.second.offset != -1 && it.second.outputGroup == "TIME_AVERAGE") hasAvgField = true;
+    }
+    if (!hasAvgField) {
+      SU2_MPI::Error("OUTPUT_FILES= RESTART_AVERAGES or RESTART_AVERAGE= YES requires time-averaged fields\n"
+                     "in VOLUME_OUTPUT, e.g. TIME_AVERAGE or MEAN_VELOCITY-X.", CURRENT_FUNCTION);
+    }
+  }
+
+  CheckTimeAveragedFields();
+
   for (size_t iReqField = 0; iReqField < nRequestedVolumeFields; iReqField++){
     if (!FoundField[iReqField]){
       FieldsToRemove.push_back(requestedVolumeFields[iReqField]);
@@ -2031,7 +2026,7 @@ void COutput::LoadDataIntoSorter(CConfig* config, CGeometry* geometry, CSolver**
   unsigned long iPoint = 0, jPoint = 0;
   unsigned long iVertex = 0;
 
-  /*--- Cache the running-average method for this pass, used by SetAvgVolumeOutputValue below. ---*/
+  /*--- Cache the running-average method, used by SetAvgVolumeOutputValue. ---*/
   timeAvgMethod = config->GetKind_TimeAvgMethod();
   timeAvgExpConst = config->GetTimeAvg_Exp_Const();
 
