@@ -4072,7 +4072,7 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
   if (les_fvm) {
     if (DiscreteAdjoint)
       SU2_MPI::Error("SOLVER= LES / INC_LES is not available for the discrete adjoint.", CURRENT_FUNCTION);
-    if (TimeMarching == TIME_MARCHING::STEADY && rank == MASTER_NODE)
+    if (TimeMarching == TIME_MARCHING::STEADY && rank == MASTER_NODE && !base_config)
       cout << "WARNING: SOLVER= LES / INC_LES with a steady simulation, LES requires TIME_DOMAIN= YES." << endl;
   }
 
@@ -4112,7 +4112,7 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
                          "solver require SOLVER= LES or INC_LES (marker " + Marker_WallFunctions[iMarker] + ").",
                          CURRENT_FUNCTION);
         if (Inc_LES) {
-          if (Energy_Equation && rank == MASTER_NODE)
+          if (Energy_Equation && rank == MASTER_NODE && !base_config)
             cout << "WARNING: INC_LES wall model, marker " << Marker_WallFunctions[iMarker]
                  << ": only the wall shear stress is modeled, the wall heat flux uses the resolved gradient." << endl;
         }
@@ -4539,11 +4539,14 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (SBSParam.SBS_Cmag < 0.0)
       SU2_MPI::Error("Backscatter intensity coefficient (SBS_INTENSITY_COEFF) must be non-negative.", CURRENT_FUNCTION);
 
-    if (!SBSParam.stochSourceTurb && !les_fvm && rank == MASTER_NODE)
+    /*--- Print the warnings once, with the config of the zone. ---*/
+    const bool printWarnings = (rank == MASTER_NODE) && !base_config;
+
+    if (!SBSParam.stochSourceTurb && !les_fvm && printWarnings)
       cout << "WARNING: SBS_SOURCE_TURB= NO, the backscattered energy is not removed from the turbulence model "
               "(it is taken from the internal energy in compressible flows, created in incompressible ones)." << endl;
 
-    if (Restart && !Restart_Average && rank == MASTER_NODE &&
+    if (Restart && !Restart_Average && printWarnings &&
         (SBSParam.useMeanTurb || SBSParam.dampTimeFiltering || SBSParam.dampStochTerm || GetSBS_MeanStrainNeeded()))
       cout << "WARNING: restart without RESTART_AVERAGE= YES, the time averages used by stochastic backscatter "
               "(mean k / nu_t, modeled fraction, mean strain) restart from the instantaneous field." << endl;
@@ -4561,7 +4564,7 @@ void CConfig::SetPostprocessing(SU2_COMPONENT val_software, unsigned short val_i
     if (SBSParam.SBS_Kappa4 < 0.0)
       SU2_MPI::Error("Langevin artificial dissipation coefficient (SBS_KAPPA_4TH) must be non-negative.", CURRENT_FUNCTION);
 
-    if (SBSParam.stochSourceType == LANGEVIN && SBSParam.SBS_Kappa4 == 0.0 && rank == MASTER_NODE)
+    if (SBSParam.stochSourceType == LANGEVIN && SBSParam.SBS_Kappa4 == 0.0 && printWarnings)
       cout << "WARNING: SBS_KAPPA_4TH= 0, the centered advection of the Langevin equations has no dissipation "
               "and may develop odd-even oscillations." << endl;
 
