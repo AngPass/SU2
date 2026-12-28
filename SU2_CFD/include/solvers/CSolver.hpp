@@ -156,6 +156,11 @@ protected:
   vector<long> PeriodicMaster;  /*!< \brief Local master point of each coupled passive periodic point, or -1. */
   vector<unsigned short> PeriodicMasterMarker;  /*!< \brief Periodic marker of each passive point, gives its rotation. */
   vector<unsigned long> PeriodicPassive;  /*!< \brief Coupled passive periodic points. */
+  struct PeriodicScaledBlock {
+    unsigned long iPoint, jPoint;
+    unsigned short factor;
+  };
+  vector<PeriodicScaledBlock> PeriodicScaledBlocks;  /*!< \brief In-plane blocks that do not receive the block of the match. */
   vector<su2passivematrix> PeriodicRotation;  /*!< \brief Rotation of each periodic marker to its match, empty if none. */
 
   bool dynamic_grid;       /*!< \brief Flag that determines whether the grid is dynamic (moving or deforming + grid velocities). */

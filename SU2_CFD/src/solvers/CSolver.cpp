@@ -5078,6 +5078,7 @@ void CSolver::SetPeriodicMaster(CGeometry *geometry, const CConfig *config) {
   PeriodicMaster.assign(nPoint, -1);
   PeriodicMasterMarker.assign(nPoint, 0);
   vector<unsigned short> nPeriodicMarker(nPoint, 0);
+  vector<uint64_t> periodicMarkers(nPoint, 0);  // bit mask of the periodic markers of each point
   vector<bool> passive(nPoint, false);
 
   for (auto iMarker = 0u; iMarker < config->GetnMarker_All(); iMarker++) {
@@ -5088,6 +5089,7 @@ void CSolver::SetPeriodicMaster(CGeometry *geometry, const CConfig *config) {
       const auto* vertex = geometry->vertex[iMarker][iVertex];
       const auto iPoint = vertex->GetNode();
       nPeriodicMarker[iPoint]++;
+      periodicMarkers[iPoint] |= uint64_t(1) << config->GetMarker_All_PerBound(iMarker);
       if (!isPassive) continue;
       passive[iPoint] = true;
       if (vertex->GetDonorProcessor() == rank && vertex->GetDonorPoint() >= 0) {
@@ -5126,6 +5128,32 @@ void CSolver::SetPeriodicMaster(CGeometry *geometry, const CConfig *config) {
   for (auto iPoint = 0ul; iPoint < nPoint; iPoint++)
     if (PeriodicMaster[iPoint] >= 0) PeriodicPassive.push_back(iPoint);
 
+  /*--- In-plane faces are split between the periodic sides. Where the block of the match is not added to the row of
+   * the master, scale the local block by 2 for each periodic marker shared by the two points. ---*/
+  PeriodicScaledBlocks.clear();
+  vector<long> coupledPassive(nPointDomain, -1);
+  for (const auto iPoint : PeriodicPassive)
+    if (iPoint < nPointDomain) coupledPassive[PeriodicMaster[iPoint]] = iPoint;
+
+  for (auto iPoint = 0ul; iPoint < nPointDomain; iPoint++) {
+    /*--- The rows of passive points are removed (CompletePeriodicComms). ---*/
+    if (periodicMarkers[iPoint] == 0 || passive[iPoint]) continue;
+    for (const auto jPoint : geometry->nodes->GetPoints(iPoint)) {
+      auto shared = periodicMarkers[iPoint] & periodicMarkers[jPoint];
+      if (shared == 0) continue;
+      if (coupledPassive[iPoint] >= 0) {
+        const auto matchPoints = geometry->nodes->GetPoints(coupledPassive[iPoint]);
+        const bool received = std::any_of(matchPoints.begin(), matchPoints.end(), [&](unsigned long kPoint) {
+          return PeriodicMaster[kPoint] == static_cast<long>(jPoint);
+        });
+        if (received) continue;
+      }
+      unsigned short factor = 1;
+      for (; shared != 0; shared &= shared - 1) factor *= 2;
+      PeriodicScaledBlocks.push_back({iPoint, jPoint, factor});
+    }
+  }
+
   /*--- Rotation from the frame of each periodic marker to the frame of its match, empty if none. ---*/
   PeriodicRotation.assign(config->GetnMarker_All(), su2passivematrix());
   for (auto iMarker = 0u; iMarker < config->GetnMarker_All() && rotate_periodic; iMarker++) {
@@ -5148,7 +5176,7 @@ void CSolver::CouplePeriodicJacobian(CGeometry *geometry, const CConfig *config)
 
   /*--- The table is built on the first call, the sparsity pattern of the Jacobian is fixed by then. ---*/
   const bool built = PeriodicMaster.size() == nPoint;
-  if (built && PeriodicPassive.empty()) return;
+  if (built && PeriodicPassive.empty() && PeriodicScaledBlocks.empty()) return;
 
   BEGIN_SU2_OMP_SAFE_GLOBAL_ACCESS {
 
@@ -5169,6 +5197,14 @@ void CSolver::CouplePeriodicJacobian(CGeometry *geometry, const CConfig *config)
     for (auto iVar = 0u; iVar < nVar; iVar++)
       for (auto jVar = 0u; jVar < nVar; jVar++) block(iVar, jVar) = view(iVar, jVar);
   };
+
+  /*--- Complete the in-plane blocks that do not receive the block of the match. ---*/
+  for (const auto& scaled : PeriodicScaledBlocks) {
+    ReadBlock(scaled.iPoint, scaled.jPoint);
+    for (auto iVar = 0u; iVar < nVar; iVar++)
+      for (auto jVar = 0u; jVar < nVar; jVar++) block(iVar, jVar) *= scaled.factor;
+    Jacobian.SetBlock(scaled.iPoint, scaled.jPoint, block);
+  }
 
   /*--- Rows of passive points go to the rows of their masters. ---*/
   for (const auto iPoint : PeriodicPassive) {
