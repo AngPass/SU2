@@ -691,11 +691,13 @@ bool CMultizoneDriver::Monitor(unsigned long TimeIter) {
     if (TimeConvergence)  cout << "\nAll windowed time-averaged convergence criteria are fullfilled." << endl;
     if (FinalTimeReached) cout << "\nMaximum time reached (MAX_TIME = " << MaxTime << "s)." << endl;
     else if (MaxIterationsReached) cout << "\nMaximum number of time iterations reached (TIME_ITER = " << nTimeIter << ")." << endl;
-    if (StopFileFound) cout << "\nStop file found, exiting after time iteration " << TimeIter << "." << endl;
+    if (StopFileFound)
+      cout << (COutput::GetStopFileFound() ? "\nStop file found" : "\nInterrupt signal received")
+           << ", exiting after time iteration " << TimeIter << "." << endl;
     cout << "-------------------------------------------------------------------------" << endl;
   }
 
-  return (FinalTimeReached || MaxIterationsReached || StopFileFound);
+  return (TimeConvergence || FinalTimeReached || MaxIterationsReached || StopFileFound);
 }
 
 bool CMultizoneDriver::GetTimeConvergence() const{

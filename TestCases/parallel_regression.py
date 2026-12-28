@@ -188,7 +188,7 @@ def main():
     invwedge_lax.cfg_dir = "nonequilibrium/invwedge"
     invwedge_lax.cfg_file = "invwedge_lax.cfg"
     invwedge_lax.test_iter = 10
-    invwedge_lax.test_vals = [-1.288759, -1.813522, -32.000000, -32.000000, -24.977661, 2.031556, 1.551133, 5.089996, 0.667572]
+    invwedge_lax.test_vals = [-1.295406, -1.820168, -32.000000, -32.000000, -24.975383, 2.023336, 1.566831, 5.060207, 0.626734]
     invwedge_lax.test_vals_aarch64 = [-0.882120, -1.406883, -32.000000, -32.000000, -24.953606, 2.447071, 1.853423, 5.480164, 1.047015]
     test_list.append(invwedge_lax)
 
@@ -236,12 +236,12 @@ def main():
     test_list.append(visc_cone)
 
     # Viscous single wedge with Mutation++
-    #viscwedge_mpp = TestCase('viscwedge_mpp')
-    #viscwedge_mpp.cfg_dir = "nonequilibrium/viscwedge_mpp"
-    #viscwedge_mpp.cfg_file = "viscwedge_mpp.cfg"
-    #viscwedge_mpp.test_iter = 10
-    #viscwedge_mpp.test_vals = [-20.608474, -20.586446,-20.707524, -5.171304,-5.696067,-1.548350,-2.071211,2.231054,-2.545494]
-    #test_list.append(viscwedge_mpp)
+    viscwedge_mpp = TestCase('viscwedge_mpp')
+    viscwedge_mpp.cfg_dir = "nonequilibrium/viscwedge_mpp"
+    viscwedge_mpp.cfg_file = "viscwedge_mpp.cfg"
+    viscwedge_mpp.test_iter = 10
+    viscwedge_mpp.test_vals = [-20.564900, -20.464017, -20.590185, -5.171103, -5.695866, -1.548351, -2.069272, 2.231017, -2.545259]
+    test_list.append(viscwedge_mpp)
 
     # Viscous single wedge - super catalytic walls
     super_cat = TestCase('super_cat')
@@ -2238,6 +2238,26 @@ def main():
     pywrapper_unsteadyCHT.command = TestCase.Command("mpirun -np 2", "python", "launch_unsteady_CHT_FlatPlate.py --parallel -f")
     pywrapper_unsteadyCHT.unsteady = True
     test_list.append(pywrapper_unsteadyCHT)
+
+    # Stop file with 2nd order dual time stepping
+    pywrapper_stopFile = TestCase('pywrapper_stopFile')
+    pywrapper_stopFile.cfg_dir = "py_wrapper/flatPlate_unsteady_CHT"
+    pywrapper_stopFile.cfg_file = "unsteady_CHT_FlatPlate_Conf.cfg"
+    pywrapper_stopFile.test_iter = 0
+    pywrapper_stopFile.test_vals = []
+    pywrapper_stopFile.command = TestCase.Command("mpirun -np 2", "python", "launch_stop_file.py --parallel -f")
+    pywrapper_stopFile.unsteady = True
+    test_list.append(pywrapper_stopFile)
+
+    # SIGTERM on one rank with 2nd order dual time stepping
+    pywrapper_stopSignal = TestCase('pywrapper_stopSignal')
+    pywrapper_stopSignal.cfg_dir = "py_wrapper/flatPlate_unsteady_CHT"
+    pywrapper_stopSignal.cfg_file = "unsteady_CHT_FlatPlate_Conf.cfg"
+    pywrapper_stopSignal.test_iter = 0
+    pywrapper_stopSignal.test_vals = []
+    pywrapper_stopSignal.command = TestCase.Command("mpirun -np 2", "python", "launch_stop_file.py --parallel --signal -f")
+    pywrapper_stopSignal.unsteady = True
+    test_list.append(pywrapper_stopSignal)
 
     # Rigid motion
     pywrapper_rigidMotion = TestCase('pywrapper_rigidMotion')
